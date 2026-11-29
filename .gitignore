@@ -6,3 +6,6 @@ dev_tools/
 
 # Python bytecode & cache
 __pycache__/
+
+# Build / ZIP archives
+*.zip
