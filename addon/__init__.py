@@ -1,0 +1,47 @@
+bl_info = {
+    "name": "BioMass Calculator",
+    "author": "Quazzy Inc",
+    "version": (1, 0, 0),
+    "blender": (4, 0, 0),
+    "location": "View3D > Sidebar > BioMass Tab",
+    "description": "Non-destructive volume and mass calculation of 3D models segmented by virtual edge boundaries.",
+    "category": "3D View",
+}
+
+import bpy
+from . import properties
+from . import operators
+from . import modal_picker
+from . import draw_overlay
+from . import ui
+
+MODULES = (
+    properties,
+    operators,
+    modal_picker,
+    ui,
+)
+
+def register():
+    for mod in MODULES:
+        for cls in mod.CLASSES:
+            bpy.utils.register_class(cls)
+
+    bpy.types.Object.biomass_settings = bpy.props.PointerProperty(
+        type=properties.BiomassObjectSettings
+    )
+
+    draw_overlay.register_draw_handler()
+
+def unregister():
+    draw_overlay.unregister_draw_handler()
+
+    if hasattr(bpy.types.Object, "biomass_settings"):
+        del bpy.types.Object.biomass_settings
+
+    for mod in reversed(MODULES):
+        for cls in reversed(mod.CLASSES):
+            bpy.utils.unregister_class(cls)
+
+if __name__ == "__main__":
+    register()
