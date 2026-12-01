@@ -1,6 +1,13 @@
 import bpy
 
 class BIOMASS_UL_boundary_list(bpy.types.UIList):
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        flt_flags = [self.bitflag_filter_item] * len(items)
+        # Индекс 0 ВСЕГДА вверху, новые индексы (1, 2...) ВСЕГДА внизу
+        flt_neworder = list(range(len(items)))
+        return flt_flags, flt_neworder
+
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row(align=True)
@@ -8,6 +15,13 @@ class BIOMASS_UL_boundary_list(bpy.types.UIList):
             row.prop(item, "name", text="", emboss=False)
 
 class BIOMASS_UL_segment_list(bpy.types.UIList):
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        flt_flags = [self.bitflag_filter_item] * len(items)
+        # Жестко фиксируем порядок: индекс 0 ВСЕГДА вверху, новые индексы ВСЕГДА внизу
+        flt_neworder = list(range(len(items)))
+        return flt_flags, flt_neworder
+
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row(align=True)
@@ -34,9 +48,10 @@ class BIOMASS_UL_segment_list(bpy.types.UIList):
             else:
                 c4.label(text="")
 
-class BIOMASS_PT_main_panel(bpy.types.Panel):
-    bl_label = "BioMass Calculator"
-    bl_idname = "BIOMASS_PT_main_panel"
+# 1. Вкладка: Виртуальные границы
+class BIOMASS_PT_boundaries_panel(bpy.types.Panel):
+    bl_label = "Virtual Boundaries"
+    bl_idname = "BIOMASS_PT_boundaries_panel"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "BioMass"
@@ -44,47 +59,50 @@ class BIOMASS_PT_main_panel(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         obj = context.active_object
-
         if not obj or obj.type != 'MESH':
             layout.label(text="Select a mesh object", icon='INFO')
             return
-
         settings = obj.biomass_settings
 
-        # Блок: Границы
-        box = layout.box()
-        box.label(text="Virtual Boundaries", icon='EDGESEL')
         if context.mode == 'EDIT_MESH':
-            row = box.row(align=True)
-            row.operator("biomass.add_boundary", text="Add Boundary", icon='ADD')
+            layout.operator("biomass.add_boundary", text="Add Boundary", icon='ADD')
         else:
-            box.label(text="Switch to Edit Mode to add boundaries")
+            layout.label(text="Switch to Edit Mode to add boundaries")
 
         if len(settings.boundaries) > 0:
-            box.template_list(
+            layout.separator(factor=0.5)
+            layout.template_list(
                 "BIOMASS_UL_boundary_list", "",
                 settings, "boundaries",
                 settings, "active_boundary_index",
-                rows=3
+                rows=3,
+                sort_lock=True
             )
-            row = box.row(align=True)
+            row = layout.row(align=True)
             row.operator("biomass.symmetrize_boundary", text="Symmetrize", icon='MOD_MIRROR')
-            
-            # Кнопки удаления (кнопку Deselect убрали)
-            row = box.row(align=True)
             row.operator("biomass.remove_boundary_item", text="Delete", icon='REMOVE')
             row.operator("biomass.clear_all_boundaries", text="Delete All", icon='TRASH')
 
-        # Блок: Сегменты
-        box = layout.box()
-        box.label(text="Segments", icon='MESH_DATA')
+# 2. Вкладка: Сегменты
+class BIOMASS_PT_segments_panel(bpy.types.Panel):
+    bl_label = "Segments"
+    bl_idname = "BIOMASS_PT_segments_panel"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "BioMass"
 
-        row = box.row(align=True)
-        row.operator("biomass.pick_segment", text="Pick Segment", icon='EYEDROPPER')
+    def draw(self, context):
+        layout = self.layout
+        obj = context.active_object
+        if not obj or obj.type != 'MESH':
+            return
+        settings = obj.biomass_settings
+
+        layout.operator("biomass.pick_segment", text="Pick Segment", icon='EYEDROPPER')
 
         if len(settings.segments) > 0:
-            box.separator(factor=0.5)
-            hdr_row = box.row(align=True)
+            layout.separator(factor=0.5)
+            hdr_row = layout.row(align=True)
             split = hdr_row.split(factor=0.28)
             split.label(text="Name")
             split2 = split.split(factor=0.38)
@@ -93,24 +111,46 @@ class BIOMASS_PT_main_panel(bpy.types.Panel):
             split3.label(text="Volume (m³)")
             split3.label(text="Mass (kg)")
 
-            box.template_list(
+            layout.template_list(
                 "BIOMASS_UL_segment_list", "",
                 settings, "segments",
                 settings, "active_segment_index",
-                rows=4
+                rows=4,
+                sort_lock=True
             )
-            row = box.row(align=True)
+            row = layout.row(align=True)
             row.operator("biomass.remove_segment_item", text="Delete", icon='REMOVE')
             row.operator("biomass.clear_all_segments", text="Delete All", icon='TRASH')
 
-        # Блок: Результаты
-        box = layout.box()
-        box.label(text="Calculation & Results", icon='FILE_TICK')
-        box.operator("biomass.calculate_mass", text="Calculate Mass", icon='PLAY')
+# 3. Вкладка: Результаты расчетов
+class BIOMASS_PT_results_panel(bpy.types.Panel):
+    bl_label = "Calculation & Results"
+    bl_idname = "BIOMASS_PT_results_panel"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "BioMass"
 
-        col = box.column(align=True)
+    def draw(self, context):
+        layout = self.layout
+        obj = context.active_object
+        if not obj or obj.type != 'MESH':
+            return
+        settings = obj.biomass_settings
+
+        layout.operator("biomass.calculate_mass", text="Calculate Mass", icon='PLAY')
+
+        layout.separator(factor=0.3)
+        layout.label(text=obj.name)
+
+        col = layout.column(align=True)
+        col.separator(factor=0.5)
         col.label(text=f"Total Volume: {settings.total_volume:.4f} m³")
+        
+        avg_density = (settings.total_mass / settings.total_volume) if settings.total_volume > 1e-8 else 0.0
+        col.label(text=f"Average Density: {avg_density:.1f} kg/m³")
+        
         col.label(text=f"Total Mass: {settings.total_mass:.1f} kg")
+        
         col.separator()
         col.label(text=f"Mesh Uncut Volume: {settings.uncut_volume:.4f} m³")
 
@@ -119,18 +159,35 @@ class BIOMASS_PT_main_panel(bpy.types.Panel):
         col.label(text=f"Convergence Error: {err_diff:.5f} m³ ({err_pct:.3f}%)")
 
         if not settings.is_manifold:
-            box.label(text="Warning: Model is non-manifold!", icon='ERROR')
+            layout.label(text="Warning: Model is non-manifold!", icon='ERROR')
 
-        # Блок: Оверлеи
-        box = layout.box()
-        box.prop(settings, "show_overlays")
+# 4. Вкладка: Оверлеи
+class BIOMASS_PT_overlays_panel(bpy.types.Panel):
+    bl_label = "Viewport Overlays"
+    bl_idname = "BIOMASS_PT_overlays_panel"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "BioMass"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    def draw(self, context):
+        layout = self.layout
+        obj = context.active_object
+        if not obj or obj.type != 'MESH':
+            return
+        settings = obj.biomass_settings
+
+        layout.prop(settings, "show_overlays")
         if settings.show_overlays:
-            row = box.row(align=True)
+            row = layout.row(align=True)
             row.prop(settings, "show_membranes")
             row.prop(settings, "show_active_highlight")
 
 CLASSES = (
     BIOMASS_UL_boundary_list,
     BIOMASS_UL_segment_list,
-    BIOMASS_PT_main_panel,
+    BIOMASS_PT_boundaries_panel,
+    BIOMASS_PT_segments_panel,
+    BIOMASS_PT_results_panel,
+    BIOMASS_PT_overlays_panel,
 )

@@ -4,8 +4,7 @@ import bmesh
 import mathutils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
-from collections import defaultdict
-from .utils import ATTR_SEGMENT_ID, ATTR_CUT_EDGE, get_all_cut_loops
+from .utils import ATTR_SEGMENT_ID
 
 _draw_handler = None
 _highlight_cache = {}
@@ -97,39 +96,53 @@ def draw_viewport_overlays():
     try:
         shader = gpu.shader.from_builtin('UNIFORM_COLOR')
 
-        # Динамическая отрисовка границ (не парсим тяжелый меш, если границ нет)
+        # Прямая отрисовка границ на основе сохраненных в объекте вершинных циклов
         if settings.show_membranes and len(settings.boundaries) > 0:
-            loops = get_all_cut_loops(obj)
-            if loops:
-                for b_idx, loop_data in enumerate(loops):
-                    coords = loop_data["coords"]
-                    tri_coords = triangulate_3d_loop(coords)
-                    line_coords = []
-                    for i in range(len(coords)):
-                        line_coords.append(coords[i])
-                        line_coords.append(coords[(i + 1) % len(coords)])
+            matrix = obj.matrix_world
+            mesh = obj.data
+            
+            for b_idx, b_item in enumerate(settings.boundaries):
+                if not b_item.edge_indices:
+                    continue
+                try:
+                    vert_indices = [int(x) for x in b_item.edge_indices.split(",") if x]
+                except ValueError:
+                    continue
+                    
+                if len(vert_indices) < 3:
+                    continue
+                    
+                coords = [matrix @ mesh.vertices[v].co for v in vert_indices if v < len(mesh.vertices)]
+                if len(coords) < 3:
+                    continue
 
-                    is_active = (b_idx == settings.active_boundary_index)
-                    alpha_tri = 0.3 if is_active else 0.1
-                    alpha_line = 1.0 if is_active else 0.5
+                tri_coords = triangulate_3d_loop(coords)
+                line_coords = []
+                for i in range(len(coords)):
+                    line_coords.append(coords[i])
+                    line_coords.append(coords[(i + 1) % len(coords)])
 
-                    if tri_coords:
-                        gpu.state.blend_set('ALPHA')
-                        gpu.state.depth_test_set('LESS_EQUAL')
-                        gpu.state.depth_mask_set(False)
+                is_active = (b_idx == settings.active_boundary_index)
+                alpha_tri = 0.3 if is_active else 0.1
+                alpha_line = 1.0 if is_active else 0.5
 
-                        batch_tris = batch_for_shader(shader, 'TRIS', {"pos": tri_coords})
-                        shader.bind()
-                        shader.uniform_float("color", (1.0, 0.85, 0.0, alpha_tri))
-                        batch_tris.draw(shader)
+                if tri_coords:
+                    gpu.state.blend_set('ALPHA')
+                    gpu.state.depth_test_set('LESS_EQUAL')
+                    gpu.state.depth_mask_set(False)
 
-                    if line_coords:
-                        batch_lines = batch_for_shader(shader, 'LINES', {"pos": line_coords})
-                        shader.bind()
-                        shader.uniform_float("color", (1.0, 0.95, 0.2, alpha_line))
-                        batch_lines.draw(shader)
+                    batch_tris = batch_for_shader(shader, 'TRIS', {"pos": tri_coords})
+                    shader.bind()
+                    shader.uniform_float("color", (1.0, 0.85, 0.0, alpha_tri))
+                    batch_tris.draw(shader)
 
-        # Подсветка активного сегмента (20%)
+                if line_coords:
+                    batch_lines = batch_for_shader(shader, 'LINES', {"pos": line_coords})
+                    shader.bind()
+                    shader.uniform_float("color", (1.0, 0.95, 0.2, alpha_line))
+                    batch_lines.draw(shader)
+
+        # Подсветка активного сегмента
         if (settings.show_active_highlight and
             len(settings.segments) > 0 and
             0 <= settings.active_segment_index < len(settings.segments)):

@@ -21,27 +21,34 @@ def ensure_mesh_attributes(mesh: bpy.types.Mesh):
             item.value = -1
 
 def get_all_cut_loops(obj):
+    """Находит все петли разрезов надежно и стабильно для отрисовки"""
     if not obj or obj.type != 'MESH':
         return []
     
     mesh = obj.data
     is_edit_mode = (bpy.context.mode == 'EDIT_MESH' and bpy.context.active_object == obj)
-    bm = bmesh.from_edit_mesh(mesh) if is_edit_mode else bmesh.new()
-    if not is_edit_mode:
-        bm.from_mesh(mesh)
-        
-    cut_layer = bm.edges.layers.int.get(ATTR_CUT_EDGE)
-    if not cut_layer:
-        if not is_edit_mode:
-            bm.free()
-        return []
-
+    
     adj = defaultdict(list)
-    for e in bm.edges:
-        if e[cut_layer] == 1:
-            v0, v1 = e.verts[0].index, e.verts[1].index
-            adj[v0].append(v1)
-            adj[v1].append(v0)
+    if is_edit_mode:
+        bm = bmesh.from_edit_mesh(mesh)
+        cut_layer = bm.edges.layers.int.get(ATTR_CUT_EDGE)
+        if not cut_layer:
+            return []
+        for e in bm.edges:
+            if e[cut_layer] == 1:
+                v0, v1 = e.verts[0].index, e.verts[1].index
+                adj[v0].append(v1)
+                adj[v1].append(v0)
+    else:
+        attr = mesh.attributes.get(ATTR_CUT_EDGE)
+        if not attr:
+            return []
+        for idx, item in enumerate(attr.data):
+            if item.value == 1 and idx < len(mesh.edges):
+                e = mesh.edges[idx]
+                v0, v1 = e.vertices[0], e.vertices[1]
+                adj[v0].append(v1)
+                adj[v1].append(v0)
 
     matrix = obj.matrix_world
     loops = []
@@ -85,47 +92,14 @@ def get_all_cut_loops(obj):
                 prev = curr
                 curr = next_cand
 
-    if not is_edit_mode:
-        bm.free()
-        
-    # Сортируем петли жестко и стабильно по минимальному номеру вершины
-    loops.sort(key=lambda l: min(l['verts']))
     return loops
 
 def get_free_boundary_name(settings):
-    """Находит первое свободное число для имени Boundary 1, 2, 3..."""
-    used_nums = set()
-    for b in settings.boundaries:
-        words = b.name.split()
-        if words and words[-1].isdigit():
-            used_nums.add(int(words[-1]))
-    n = 1
-    while n in used_nums:
-        n += 1
-    return f"Boundary {n}"
-
-def sync_boundary_list(obj):
-    if not obj or obj.type != 'MESH':
-        return
-    loops = get_all_cut_loops(obj)
-    settings = obj.biomass_settings
-    
-    # Если появилась новая петля — добавляем в список со свободным именем и делаем активной
-    while len(settings.boundaries) < len(loops):
-        item = settings.boundaries.add()
-        item.name = get_free_boundary_name(settings)
-        settings.active_boundary_index = len(settings.boundaries) - 1
-        
-    # Если петлю удалили — убираем лишние
-    while len(settings.boundaries) > len(loops):
-        settings.boundaries.remove(len(settings.boundaries) - 1)
-
-    if len(settings.boundaries) == 0:
-        settings.active_boundary_index = -1
-    elif settings.active_boundary_index >= len(settings.boundaries):
-        settings.active_boundary_index = len(settings.boundaries) - 1
+    """Имя строго по порядковому номеру: 1-я -> Boundary 1, 2-я -> Boundary 2 и т.д."""
+    return f"Boundary {len(settings.boundaries) + 1}"
 
 def tag_all_viewports_redraw(self=None, context=None):
+    """Только обновляет отрисовку во вьюпорте, не трогая списки сзади"""
     try:
         from .draw_overlay import _highlight_cache
         _highlight_cache.clear()
@@ -136,3 +110,33 @@ def tag_all_viewports_redraw(self=None, context=None):
         for area in window.screen.areas:
             if area.type == 'VIEW_3D':
                 area.tag_redraw()
+
+def get_ordered_vertices_from_edges(edges):
+    """Строит упорядоченную последовательность вершин по замкнутому циклу ребер"""
+    if not edges:
+        return []
+    adj = defaultdict(list)
+    for e in edges:
+        v0, v1 = e.verts[0].index, e.verts[1].index
+        adj[v0].append(v1)
+        adj[v1].append(v0)
+        
+    start_v = edges[0].verts[0].index
+    curr = start_v
+    prev = -1
+    ordered = [curr]
+    
+    while True:
+        neighbors = adj[curr]
+        next_cands = [n for n in neighbors if n != prev]
+        if not next_cands:
+            break
+        next_v = next_cands[0]
+        if next_v == start_v:
+            break
+        ordered.append(next_v)
+        prev = curr
+        curr = next_v
+        if len(ordered) > len(edges) + 1:
+            break
+    return ordered

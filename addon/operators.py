@@ -2,7 +2,7 @@ import bpy
 import bmesh
 from mathutils import Vector
 from collections import defaultdict, deque
-from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_all_cut_loops, sync_boundary_list
+from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name
 
 class BIOMASS_OT_add_boundary(bpy.types.Operator):
     bl_idname = "biomass.add_boundary"
@@ -44,10 +44,22 @@ class BIOMASS_OT_add_boundary(bpy.types.Operator):
         for e in selected_edges:
             e[cut_layer] = 1
 
+        bm.edges.ensure_lookup_table()
+        
+        # Получаем строго упорядоченный цикл вершин
+        from .utils import get_ordered_vertices_from_edges
+        ordered_verts = get_ordered_vertices_from_edges(selected_edges)
+
+        settings = obj.biomass_settings
+        b_item = settings.boundaries.add()
+        b_item.name = f"Boundary {len(settings.boundaries)}"
+        b_item.edge_indices = ",".join(str(v) for v in ordered_verts)
+        
+        settings.active_boundary_index = len(settings.boundaries) - 1
+
         bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
         mesh.update()
         
-        sync_boundary_list(obj)
         tag_all_viewports_redraw()
         self.report({'INFO'}, f"Virtual boundary created ({len(selected_edges)} edges).")
         return {'FINISHED'}
@@ -88,20 +100,22 @@ class BIOMASS_OT_symmetrize_boundary(bpy.types.Operator):
         mesh = obj.data
         settings = obj.biomass_settings
         
-        loops = get_all_cut_loops(obj)
         idx = settings.active_boundary_index
-        if not loops or idx >= len(loops):
-            self.report({'ERROR'}, "Active boundary not found!")
+        if idx < 0 or idx >= len(settings.boundaries):
+            self.report({'ERROR'}, "Select a boundary to symmetrize!")
             return {'CANCELLED'}
 
-        # Запоминаем имя исходной границы
-        source_name = settings.boundaries[idx].name
+        active_b = settings.boundaries[idx]
+        if not active_b.edge_indices:
+            self.report({'ERROR'}, "Active boundary has no edges!")
+            return {'CANCELLED'}
+
+        # Берем уже упорядоченные вершины исходной границы
+        target_vert_indices = [int(x) for x in active_b.edge_indices.split(",") if x]
 
         is_edit_mode = (context.mode == 'EDIT_MESH')
-        if is_edit_mode:
-            bm = bmesh.from_edit_mesh(mesh)
-        else:
-            bm = bmesh.new()
+        bm = bmesh.from_edit_mesh(mesh) if is_edit_mode else bmesh.new()
+        if not is_edit_mode:
             bm.from_mesh(mesh)
 
         bm.edges.ensure_lookup_table()
@@ -111,15 +125,8 @@ class BIOMASS_OT_symmetrize_boundary(bpy.types.Operator):
         if not cut_layer:
             cut_layer = bm.edges.layers.int.new(ATTR_CUT_EDGE)
 
-        target_verts = loops[idx]["verts"]
-        source_edges = []
-        for e in bm.edges:
-            v0, v1 = e.verts[0].index, e.verts[1].index
-            if v0 in target_verts and v1 in target_verts:
-                source_edges.append(e)
-
-        source_verts = {e.verts[0] for e in source_edges}.union({e.verts[1] for e in source_edges})
-        
+        # Определяем ось симметрии по исходным вершинам
+        source_verts = [bm.verts[v_idx] for v_idx in target_vert_indices if v_idx < len(bm.verts)]
         tolerance = 0.001
         axis, count = detect_symmetry_axis(bm, source_verts, tolerance)
         if not axis:
@@ -128,23 +135,36 @@ class BIOMASS_OT_symmetrize_boundary(bpy.types.Operator):
             self.report({'ERROR'}, "Auto-detection failed: No symmetric counterpart found within 1mm!")
             return {'CANCELLED'}
             
-        for edge in source_edges:
-            v0, v1 = edge.verts[0], edge.verts[1]
+        mirrored_ordered_verts = []
+        
+        # Зеркалим вершины СТРОГО в том же последовательном порядке
+        for v_idx in target_vert_indices:
+            if v_idx >= len(bm.verts):
+                continue
+            v = bm.verts[v_idx]
             if axis == 'X':
-                t0 = Vector((-v0.co.x, v0.co.y, v0.co.z))
-                t1 = Vector((-v1.co.x, v1.co.y, v1.co.z))
+                t = Vector((-v.co.x, v.co.y, v.co.z))
             else:
-                t0 = Vector((v0.co.x, -v0.co.y, v0.co.z))
-                t1 = Vector((v1.co.x, -v1.co.y, v1.co.z))
+                t = Vector((v.co.x, -v.co.y, v.co.z))
                 
-            mv0 = min(bm.verts, key=lambda mv: (mv.co - t0).length_squared)
-            mv1 = min(bm.verts, key=lambda mv: (mv.co - t1).length_squared)
+            mv = min(bm.verts, key=lambda mv_cand: (mv_cand.co - t).length_squared)
+            if (mv.co - t).length <= tolerance:
+                mirrored_ordered_verts.append(mv.index)
+            else:
+                mirrored_ordered_verts.append(mv.index)
+
+        # Маркируем рёбра между последовательными зеркальными вершинами как cut edge
+        for i in range(len(mirrored_ordered_verts)):
+            v0_idx = mirrored_ordered_verts[i]
+            v1_idx = mirrored_ordered_verts[(i + 1) % len(mirrored_ordered_verts)]
             
-            if (mv0.co - t0).length <= tolerance and (mv1.co - t1).length <= tolerance:
-                shared_edges = set(mv0.link_edges).intersection(mv1.link_edges)
-                if shared_edges:
-                    m_edge = list(shared_edges)[0]
-                    m_edge[cut_layer] = 1
+            mv0 = bm.verts[v0_idx]
+            mv1 = bm.verts[v1_idx]
+            
+            shared_edges = set(mv0.link_edges).intersection(mv1.link_edges)
+            if shared_edges:
+                m_edge = list(shared_edges)[0]
+                m_edge[cut_layer] = 1
 
         if is_edit_mode:
             bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
@@ -152,16 +172,13 @@ class BIOMASS_OT_symmetrize_boundary(bpy.types.Operator):
             bm.to_mesh(mesh)
             bm.free()
 
-        # Создаем симметричный элемент с именем [Имя (Sym)]
         new_b = settings.boundaries.add()
-        new_b.name = f"{source_name} (Sym)"
+        new_b.name = f"{active_b.name} (Sym)"
+        new_b.edge_indices = ",".join(str(v) for v in mirrored_ordered_verts)
 
-        # Перемещаем новую границу сразу после исходной
         from_idx = len(settings.boundaries) - 1
         to_idx = idx + 1
         settings.boundaries.move(from_idx, to_idx)
-        
-        # Делаем новую границу активной
         settings.active_boundary_index = to_idx
 
         mesh.update()
@@ -185,27 +202,33 @@ class BIOMASS_OT_remove_boundary_item(bpy.types.Operator):
         settings = obj.biomass_settings
         idx = settings.active_boundary_index
         
-        loops = get_all_cut_loops(obj)
-        if 0 <= idx < len(loops):
-            target_loop_verts = loops[idx]["verts"]
+        if 0 <= idx < len(settings.boundaries):
+            b_item = settings.boundaries[idx]
             
-            is_edit_mode = (context.mode == 'EDIT_MESH')
-            bm = bmesh.from_edit_mesh(mesh) if is_edit_mode else bmesh.new()
-            if not is_edit_mode:
-                bm.from_mesh(mesh)
+            if b_item.edge_indices:
+                target_verts = {int(x) for x in b_item.edge_indices.split(",") if x}
                 
-            cut_layer = bm.edges.layers.int.get(ATTR_CUT_EDGE)
-            if cut_layer:
-                for e in bm.edges:
-                    v0, v1 = e.verts[0].index, e.verts[1].index
-                    if v0 in target_loop_verts and v1 in target_loop_verts:
-                        e[cut_layer] = 0
-                        
-            if is_edit_mode:
-                bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
-            else:
-                bm.to_mesh(mesh)
-                bm.free()
+                is_edit_mode = (context.mode == 'EDIT_MESH')
+                bm = bmesh.from_edit_mesh(mesh) if is_edit_mode else bmesh.new()
+                if not is_edit_mode:
+                    bm.from_mesh(mesh)
+                    
+                cut_layer = bm.edges.layers.int.get(ATTR_CUT_EDGE)
+                if cut_layer:
+                    for e in bm.edges:
+                        v0, v1 = e.verts[0].index, e.verts[1].index
+                        if v0 in target_verts and v1 in target_verts:
+                            e[cut_layer] = 0
+                            
+                if is_edit_mode:
+                    bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
+                else:
+                    bm.to_mesh(mesh)
+                    bm.free()
+
+            settings.boundaries.remove(idx)
+            if idx >= len(settings.boundaries):
+                settings.active_boundary_index = max(0, len(settings.boundaries) - 1)
 
         mesh.update()
         tag_all_viewports_redraw()
@@ -241,10 +264,7 @@ class BIOMASS_OT_clear_all_boundaries(bpy.types.Operator):
             bm.to_mesh(mesh)
             bm.free()
 
-        # Мгновенно очищаем коллекцию и сбрасываем индекс
         obj.biomass_settings.boundaries.clear()
-        obj.biomass_settings.active_boundary_index = -1
-
         mesh.update()
         tag_all_viewports_redraw()
         self.report({'INFO'}, "All boundaries cleared.")
@@ -263,6 +283,9 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
         obj = context.active_object
         settings = obj.biomass_settings
         ensure_mesh_attributes(obj.data)
+
+        if "biomass_cut_indices" in obj:
+            del obj["biomass_cut_indices"]
 
         depsgraph = context.evaluated_depsgraph_get()
         eval_obj = obj.evaluated_get(depsgraph)
