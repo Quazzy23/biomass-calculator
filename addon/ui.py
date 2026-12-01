@@ -67,11 +67,10 @@ class BIOMASS_PT_main_panel(bpy.types.Panel):
                 settings, "active_boundary_index",
                 rows=3
             )
-            # Кнопка симметрии
             row = box.row(align=True)
             row.operator("biomass.symmetrize_boundary", text="Symmetrize", icon='MOD_MIRROR')
             
-            # Кнопки удаления
+            # Кнопки удаления (кнопку Deselect убрали)
             row = box.row(align=True)
             row.operator("biomass.remove_boundary_item", text="Delete", icon='REMOVE')
             row.operator("biomass.clear_all_boundaries", text="Delete All", icon='TRASH')

@@ -1,13 +1,14 @@
 import bpy
 import gpu
+import bmesh
 import mathutils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 from collections import defaultdict
-from .utils import ATTR_SEGMENT_ID
+from .utils import ATTR_SEGMENT_ID, ATTR_CUT_EDGE, get_all_cut_loops
 
 _draw_handler = None
-_highlight_cache = {} # Кэш GPU-батчей для исключения лагов во вьюпорте
+_highlight_cache = {}
 
 def triangulate_3d_loop(world_coords):
     n = len(world_coords)
@@ -45,68 +46,11 @@ def triangulate_3d_loop(world_coords):
         tris.extend([world_coords[i0], world_coords[i2], world_coords[i1]])
     return tris
 
-def extract_ordered_loops_from_cut_edges(obj):
-    mesh = obj.data
-    cut_indices = set(obj.get("biomass_cut_indices", []))
-    if not cut_indices:
-        return []
-
-    adj = defaultdict(list)
-    for idx in cut_indices:
-        if idx < len(mesh.edges):
-            e = mesh.edges[idx]
-            v0, v1 = e.vertices[0], e.vertices[1]
-            adj[v0].append(v1)
-            adj[v1].append(v0)
-
-    matrix = obj.matrix_world
-    loops = []
-    visited_edges = set()
-
-    for start_v in list(adj.keys()):
-        if len(adj[start_v]) != 2:
-            continue
-
-        for n_v in adj[start_v]:
-            e_key = tuple(sorted((start_v, n_v)))
-            if e_key in visited_edges:
-                continue
-
-            cycle = [start_v]
-            visited_edges.add(e_key)
-            prev = start_v
-            curr = n_v
-
-            while True:
-                cycle.append(curr)
-                neighbors = adj[curr]
-                if len(neighbors) != 2:
-                    break
-                next_cand = neighbors[0] if neighbors[1] == prev else neighbors[1]
-                cand_edge = tuple(sorted((curr, next_cand)))
-
-                if next_cand == start_v:
-                    visited_edges.add(cand_edge)
-                    if len(cycle) >= 3:
-                        loops.append([matrix @ mesh.vertices[v].co for v in cycle])
-                    break
-
-                if cand_edge in visited_edges:
-                    break
-
-                visited_edges.add(cand_edge)
-                prev = curr
-                curr = next_cand
-
-    return loops
-
 def get_highlight_batch(obj, active_seg, shader):
     global _highlight_cache
     mesh = obj.data
     
-    # Ключ кэша зависит от имени объекта, ID сегмента и количества полигонов
     cache_key = (obj.name, active_seg.id, len(mesh.polygons), id(mesh))
-    
     if cache_key in _highlight_cache:
         return _highlight_cache[cache_key]
 
@@ -115,7 +59,6 @@ def get_highlight_batch(obj, active_seg, shader):
     if not seg_attr:
         return None
 
-    # Адаптивное смещение по нормали в зависимости от реального размера модели (Bounding Box)
     bb = obj.bound_box
     bbox_diag = Vector(bb[6]) - Vector(bb[0])
     offset_dist = max(bbox_diag.length * 0.0008, 0.0001)
@@ -151,40 +94,42 @@ def draw_viewport_overlays():
     if not settings or not settings.show_overlays:
         return
 
-    mesh = obj.data
-
     try:
         shader = gpu.shader.from_builtin('UNIFORM_COLOR')
 
-        # Отрисовка мембран (прозрачность 10%)
-        if settings.show_membranes:
-            loops = extract_ordered_loops_from_cut_edges(obj)
+        # Динамическая отрисовка границ (не парсим тяжелый меш, если границ нет)
+        if settings.show_membranes and len(settings.boundaries) > 0:
+            loops = get_all_cut_loops(obj)
             if loops:
-                tri_coords = []
-                line_coords = []
-                for loop in loops:
-                    tri_coords.extend(triangulate_3d_loop(loop))
-                    for i in range(len(loop)):
-                        line_coords.append(loop[i])
-                        line_coords.append(loop[(i + 1) % len(loop)])
+                for b_idx, loop_data in enumerate(loops):
+                    coords = loop_data["coords"]
+                    tri_coords = triangulate_3d_loop(coords)
+                    line_coords = []
+                    for i in range(len(coords)):
+                        line_coords.append(coords[i])
+                        line_coords.append(coords[(i + 1) % len(coords)])
 
-                if tri_coords:
-                    gpu.state.blend_set('ALPHA')
-                    gpu.state.depth_test_set('LESS_EQUAL')
-                    gpu.state.depth_mask_set(False)
+                    is_active = (b_idx == settings.active_boundary_index)
+                    alpha_tri = 0.3 if is_active else 0.1
+                    alpha_line = 1.0 if is_active else 0.5
 
-                    batch_tris = batch_for_shader(shader, 'TRIS', {"pos": tri_coords})
-                    shader.bind()
-                    shader.uniform_float("color", (1.0, 0.85, 0.0, 0.1))
-                    batch_tris.draw(shader)
+                    if tri_coords:
+                        gpu.state.blend_set('ALPHA')
+                        gpu.state.depth_test_set('LESS_EQUAL')
+                        gpu.state.depth_mask_set(False)
 
-                if line_coords:
-                    batch_lines = batch_for_shader(shader, 'LINES', {"pos": line_coords})
-                    shader.bind()
-                    shader.uniform_float("color", (1.0, 0.95, 0.2, 0.8))
-                    batch_lines.draw(shader)
+                        batch_tris = batch_for_shader(shader, 'TRIS', {"pos": tri_coords})
+                        shader.bind()
+                        shader.uniform_float("color", (1.0, 0.85, 0.0, alpha_tri))
+                        batch_tris.draw(shader)
 
-        # Подсветка активного сегмента (кэшированная, альфа 40%)
+                    if line_coords:
+                        batch_lines = batch_for_shader(shader, 'LINES', {"pos": line_coords})
+                        shader.bind()
+                        shader.uniform_float("color", (1.0, 0.95, 0.2, alpha_line))
+                        batch_lines.draw(shader)
+
+        # Подсветка активного сегмента (20%)
         if (settings.show_active_highlight and
             len(settings.segments) > 0 and
             0 <= settings.active_segment_index < len(settings.segments)):
@@ -198,7 +143,7 @@ def draw_viewport_overlays():
                 gpu.state.depth_mask_set(False)
 
                 shader.bind()
-                shader.uniform_float("color", (0.0, 0.7, 1.0, 0.4)) # Альфа 40%
+                shader.uniform_float("color", (0.0, 0.7, 1.0, 0.2))
                 batch_high.draw(shader)
 
     except Exception as e:

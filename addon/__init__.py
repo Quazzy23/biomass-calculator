@@ -1,7 +1,7 @@
 bl_info = {
     "name": "BioMass Calculator",
     "author": "Quazzy Inc",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > BioMass Tab",
     "description": "Non-destructive volume and mass calculation of 3D models segmented by virtual edge boundaries.",
@@ -9,11 +9,22 @@ bl_info = {
 }
 
 import bpy
+import importlib
+
+from . import utils
 from . import properties
 from . import operators
 from . import modal_picker
 from . import draw_overlay
 from . import ui
+
+if "bpy" in locals():
+    importlib.reload(utils)
+    importlib.reload(properties)
+    importlib.reload(operators)
+    importlib.reload(modal_picker)
+    importlib.reload(draw_overlay)
+    importlib.reload(ui)
 
 MODULES = (
     properties,

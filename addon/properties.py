@@ -41,7 +41,7 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
         update=tag_all_viewports_redraw
     )
     show_membranes: bpy.props.BoolProperty(
-        name="Membranes",
+        name="Boundaries",
         default=True,
         update=tag_all_viewports_redraw
     )
