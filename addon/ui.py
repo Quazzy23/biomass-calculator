@@ -122,6 +122,39 @@ class BIOMASS_PT_segments_panel(bpy.types.Panel):
             row.operator("biomass.remove_segment_item", text="Delete", icon='REMOVE')
             row.operator("biomass.clear_all_segments", text="Delete All", icon='TRASH')
 
+# 2.5. Вкладка: Длина позвоночника
+class BIOMASS_PT_spine_panel(bpy.types.Panel):
+    bl_label = "Spine Length"
+    bl_idname = "BIOMASS_PT_spine_panel"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "BioMass"
+
+    def draw(self, context):
+        layout = self.layout
+        obj = context.active_object
+        if not obj or obj.type != 'MESH':
+            return
+        settings = obj.biomass_settings
+
+        layout.operator("biomass.draw_spine", text="Draw Spine", icon='CURVE_DATA')
+
+        if len(settings.spine_items) > 0:
+            layout.separator(factor=0.5)
+            is_active = (settings.active_spine_index == 0)
+            box = layout.box()
+            row = box.row(align=True)
+            row.operator(
+                "biomass.draw_spine",
+                text=settings.spine_items[0].name,
+                icon='CURVE_DATA',
+                emboss=is_active,
+                depress=is_active
+            )
+            row = layout.row(align=True)
+            row.operator("biomass.remove_spine_point", text="Delete", icon='REMOVE')
+            row.operator("biomass.clear_spine", text="Delete All", icon='TRASH')
+
 # 3. Вкладка: Результаты расчетов
 class BIOMASS_PT_results_panel(bpy.types.Panel):
     bl_label = "Calculation & Results"
@@ -137,13 +170,14 @@ class BIOMASS_PT_results_panel(bpy.types.Panel):
             return
         settings = obj.biomass_settings
 
-        layout.operator("biomass.calculate_mass", text="Calculate Mass", icon='PLAY')
+        layout.operator("biomass.calculate_mass", text="Calculate", icon='PLAY')
 
         layout.separator(factor=0.3)
         layout.label(text=obj.name)
 
         col = layout.column(align=True)
         col.separator(factor=0.5)
+        col.label(text=f"Spine Length: {settings.spine_length:.2f} cm")
         col.label(text=f"Total Volume: {settings.total_volume:.4f} m³")
         
         avg_density = (settings.total_mass / settings.total_volume) if settings.total_volume > 1e-8 else 0.0
@@ -180,6 +214,7 @@ class BIOMASS_PT_overlays_panel(bpy.types.Panel):
         layout.prop(settings, "show_overlays")
         if settings.show_overlays:
             row = layout.row(align=True)
+            row.prop(settings, "show_spine")
             row.prop(settings, "show_membranes")
             row.prop(settings, "show_active_highlight")
 
@@ -188,6 +223,7 @@ CLASSES = (
     BIOMASS_UL_segment_list,
     BIOMASS_PT_boundaries_panel,
     BIOMASS_PT_segments_panel,
+    BIOMASS_PT_spine_panel,
     BIOMASS_PT_results_panel,
     BIOMASS_PT_overlays_panel,
 )

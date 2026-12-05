@@ -1,12 +1,15 @@
 import bpy
 import gpu
+import math
 import bmesh
 import mathutils
+from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 from .utils import ATTR_SEGMENT_ID
 
 _draw_handler = None
+_draw_pixel_handler = None
 _highlight_cache = {}
 
 def triangulate_3d_loop(world_coords):
@@ -159,6 +162,25 @@ def draw_viewport_overlays():
                 shader.uniform_float("color", (0.0, 0.7, 1.0, 0.2))
                 batch_high.draw(shader)
 
+        # Отрисовка линии позвоночника (Spine) сквозь меш с альфой 0.6
+        if settings.show_spine and len(settings.spine_points) >= 2:
+            matrix = obj.matrix_world
+            spine_world = [matrix @ Vector(pt.co) for pt in settings.spine_points]
+
+            gpu.state.blend_set('ALPHA')
+            gpu.state.depth_test_set('NONE')
+            gpu.state.depth_mask_set(False)
+
+            poly_shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+            region = context.region
+            poly_shader.bind()
+            poly_shader.uniform_float("viewportSize", (region.width, region.height))
+            poly_shader.uniform_float("lineWidth", 3.0)
+            poly_shader.uniform_float("color", (1.0, 0.85, 0.0, 0.6))
+
+            batch_spine = batch_for_shader(poly_shader, 'LINE_STRIP', {"pos": spine_world})
+            batch_spine.draw(poly_shader)
+
     except Exception as e:
         print(f"[BioMass GPU Draw Error]: {e}")
 
@@ -167,17 +189,98 @@ def draw_viewport_overlays():
         gpu.state.depth_test_set('NONE')
         gpu.state.depth_mask_set(True)
 
+def create_circle_2d_tris(cx, cy, radius, segments=20):
+    tris = []
+    step = 2.0 * math.pi / segments
+    for i in range(segments):
+        a0 = i * step
+        a1 = (i + 1) * step
+        tris.append((cx, cy))
+        tris.append((cx + radius * math.cos(a0), cy + radius * math.sin(a0)))
+        tris.append((cx + radius * math.cos(a1), cy + radius * math.sin(a1)))
+    return tris
+
+def draw_spine_nodes_2d():
+    context = bpy.context
+    obj = context.active_object
+    if not obj or obj.type != 'MESH':
+        return
+
+    settings = getattr(obj, "biomass_settings", None)
+    if not settings or not settings.show_overlays or not settings.show_spine:
+        return
+    if len(settings.spine_points) == 0:
+        return
+
+    region = context.region
+    rv3d = context.region_data
+    if not region or not rv3d:
+        return
+
+    try:
+        shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+        matrix = obj.matrix_world
+        active_idx = settings.active_spine_point_index
+
+        outline_tris = []
+        yellow_tris = []
+        white_tris = []
+
+        for i, pt in enumerate(settings.spine_points):
+            world_co = matrix @ Vector(pt.co)
+            pt_2d = view3d_utils.location_3d_to_region_2d(region, rv3d, world_co)
+            if pt_2d is None:
+                continue
+
+            outline_tris.extend(create_circle_2d_tris(pt_2d.x, pt_2d.y, 8.5))
+            if i == active_idx:
+                white_tris.extend(create_circle_2d_tris(pt_2d.x, pt_2d.y, 6.5))
+            else:
+                yellow_tris.extend(create_circle_2d_tris(pt_2d.x, pt_2d.y, 6.5))
+
+        gpu.state.blend_set('ALPHA')
+
+        if outline_tris:
+            batch_out = batch_for_shader(shader, 'TRIS', {"pos": outline_tris})
+            shader.bind()
+            shader.uniform_float("color", (0.0, 0.0, 0.0, 0.8))
+            batch_out.draw(shader)
+
+        if yellow_tris:
+            batch_yel = batch_for_shader(shader, 'TRIS', {"pos": yellow_tris})
+            shader.bind()
+            shader.uniform_float("color", (1.0, 0.85, 0.0, 1.0))
+            batch_yel.draw(shader)
+
+        if white_tris:
+            batch_wht = batch_for_shader(shader, 'TRIS', {"pos": white_tris})
+            shader.bind()
+            shader.uniform_float("color", (1.0, 1.0, 1.0, 1.0))
+            batch_wht.draw(shader)
+
+    except Exception as e:
+        print(f"[BioMass Spine 2D Draw Error]: {e}")
+    finally:
+        gpu.state.blend_set('NONE')
+
 def register_draw_handler():
-    global _draw_handler, _highlight_cache
+    global _draw_handler, _draw_pixel_handler, _highlight_cache
     _highlight_cache.clear()
     if _draw_handler is None:
         _draw_handler = bpy.types.SpaceView3D.draw_handler_add(
             draw_viewport_overlays, (), 'WINDOW', 'POST_VIEW'
         )
+    if _draw_pixel_handler is None:
+        _draw_pixel_handler = bpy.types.SpaceView3D.draw_handler_add(
+            draw_spine_nodes_2d, (), 'WINDOW', 'POST_PIXEL'
+        )
 
 def unregister_draw_handler():
-    global _draw_handler, _highlight_cache
+    global _draw_handler, _draw_pixel_handler, _highlight_cache
     _highlight_cache.clear()
     if _draw_handler is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_draw_handler, 'WINDOW')
         _draw_handler = None
+    if _draw_pixel_handler is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_draw_pixel_handler, 'WINDOW')
+        _draw_pixel_handler = None

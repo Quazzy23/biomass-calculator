@@ -1,6 +1,7 @@
 import bpy
 import bmesh
 from bpy_extras import view3d_utils
+from mathutils import Vector
 from collections import deque
 from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw
 
@@ -146,6 +147,193 @@ class BIOMASS_OT_pick_segment(bpy.types.Operator):
 
         self.report({'INFO'}, f"Created {new_item.name} ({len(island_face_indices)} faces)")
 
+class BIOMASS_OT_draw_spine(bpy.types.Operator):
+    bl_idname = "biomass.draw_spine"
+    bl_label = "Draw Spine"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    _is_running = False
+    target_obj_name: bpy.props.StringProperty()
+
+    @classmethod
+    def poll(cls, context):
+        return context.active_object and context.active_object.type == 'MESH'
+
+    def cleanup_ui(self, context, obj=None):
+        BIOMASS_OT_draw_spine._is_running = False
+        if obj and hasattr(obj, "biomass_settings"):
+            obj.biomass_settings.active_spine_index = -1
+        try:
+            context.window.cursor_modal_restore()
+        except Exception:
+            pass
+        for area in context.screen.areas:
+            if area.type == 'VIEW_3D':
+                try:
+                    area.header_text_set(None)
+                except Exception:
+                    pass
+        tag_all_viewports_redraw()
+
+    def get_view3d_window_at(self, context, mx, my):
+        for area in context.screen.areas:
+            if area.type == 'VIEW_3D':
+                for r in area.regions:
+                    if r.type != 'WINDOW':
+                        if r.x <= mx <= r.x + r.width and r.y <= my <= r.y + r.height:
+                            return None, None
+                for r in area.regions:
+                    if r.type == 'WINDOW':
+                        if r.x <= mx <= r.x + r.width and r.y <= my <= r.y + r.height:
+                            return area, r
+        return None, None
+
+    def raycast_symmetry_plane(self, obj, region, rv3d, coord):
+        view_vector = view3d_utils.region_2d_to_vector_3d(region, rv3d, coord)
+        ray_origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, coord)
+
+        matrix_inv = obj.matrix_world.inverted()
+        ray_orig_loc = matrix_inv @ ray_origin
+        ray_dir_loc = matrix_inv.to_3x3() @ view_vector
+
+        if abs(ray_dir_loc.y) < 1e-6:
+            return None
+
+        t = -ray_orig_loc.y / ray_dir_loc.y
+        if rv3d.is_perspective and t <= 0.0:
+            return None
+
+        hit_loc = ray_orig_loc + ray_dir_loc * t
+        hit_loc.y = 0.0
+        return hit_loc
+
+    def modal(self, context, event):
+        obj = bpy.data.objects.get(self.target_obj_name)
+        if not obj or context.active_object != obj:
+            self.cleanup_ui(context, obj)
+            return {'CANCELLED'}
+
+        settings = obj.biomass_settings
+
+        if event.type == 'ESC' and event.value == 'PRESS':
+            self.cleanup_ui(context, obj)
+            self.report({'INFO'}, "Spine editing finished.")
+            return {'FINISHED'}
+
+        if event.type in {'MIDDLEMOUSE', 'WHEELUPMOUSE', 'WHEELDOWNMOUSE', 'TRACKPADPAN', 'TRACKPADZOOM'}:
+            return {'PASS_THROUGH'}
+
+        area, region = self.get_view3d_window_at(context, event.mouse_x, event.mouse_y)
+
+        if self.is_dragging and event.type == 'MOUSEMOVE':
+            drag_area = area
+            drag_region = region
+            if not drag_area or not drag_region:
+                for a in context.screen.areas:
+                    if a.type == 'VIEW_3D':
+                        r = next((reg for reg in a.regions if reg.type == 'WINDOW'), None)
+                        if r:
+                            drag_area, drag_region = a, r
+                            break
+            if drag_area and drag_region:
+                coord = (event.mouse_x - drag_region.x, event.mouse_y - drag_region.y)
+                rv3d = drag_area.spaces.active.region_3d
+                hit_loc = self.raycast_symmetry_plane(obj, drag_region, rv3d, coord)
+                idx = settings.active_spine_point_index
+                if hit_loc is not None and 0 <= idx < len(settings.spine_points):
+                    settings.spine_points[idx].co = hit_loc
+                    tag_all_viewports_redraw()
+            return {'RUNNING_MODAL'}
+
+        if self.is_dragging and event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+            self.is_dragging = False
+            tag_all_viewports_redraw()
+            return {'RUNNING_MODAL'}
+
+        if not area or not region:
+            try:
+                context.window.cursor_modal_restore()
+            except Exception:
+                pass
+            return {'PASS_THROUGH'}
+
+        try:
+            context.window.cursor_modal_set('CROSS')
+        except Exception:
+            pass
+
+        coord = (event.mouse_x - region.x, event.mouse_y - region.y)
+        rv3d = area.spaces.active.region_3d
+
+        if event.type == 'RIGHTMOUSE' and event.value == 'PRESS':
+            hit_loc = self.raycast_symmetry_plane(obj, region, rv3d, coord)
+            if hit_loc is not None:
+                if len(settings.spine_items) == 0:
+                    item = settings.spine_items.add()
+                    item.name = "Spine"
+                    settings.active_spine_index = 0
+                new_pt = settings.spine_points.add()
+                new_pt.co = hit_loc
+                settings.active_spine_point_index = len(settings.spine_points) - 1
+                tag_all_viewports_redraw()
+            else:
+                self.report({'WARNING'}, "View is parallel to symmetry plane (Y=0). Orbit slightly.")
+            return {'RUNNING_MODAL'}
+
+        if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+            matrix = obj.matrix_world
+            best_idx = -1
+            best_dist = 15.0
+            cursor_2d = Vector(coord)
+
+            for i, pt in enumerate(settings.spine_points):
+                pt_2d = view3d_utils.location_3d_to_region_2d(region, rv3d, matrix @ Vector(pt.co))
+                if pt_2d is not None:
+                    dist = (pt_2d - cursor_2d).length
+                    if dist < best_dist:
+                        best_dist = dist
+                        best_idx = i
+
+            settings.active_spine_point_index = best_idx
+            self.is_dragging = (best_idx >= 0)
+            tag_all_viewports_redraw()
+            return {'RUNNING_MODAL'}
+
+        return {'RUNNING_MODAL'}
+
+    def invoke(self, context, event):
+        if BIOMASS_OT_draw_spine._is_running:
+            return {'CANCELLED'}
+
+        obj = context.active_object
+        if not obj or obj.type != 'MESH':
+            self.report({'WARNING'}, "Select a mesh object!")
+            return {'CANCELLED'}
+
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+
+        self.target_obj_name = obj.name
+        self.is_dragging = False
+
+        settings = obj.biomass_settings
+        if len(settings.spine_items) == 0:
+            item = settings.spine_items.add()
+            item.name = "Spine"
+
+        BIOMASS_OT_draw_spine._is_running = True
+        settings.active_spine_index = 0
+
+        context.window.cursor_modal_set('CROSS')
+        for area in context.screen.areas:
+            if area.type == 'VIEW_3D':
+                area.header_text_set("Draw Spine: Right-Click add point | Left-Click select/drag | ESC finish")
+
+        context.window_manager.modal_handler_add(self)
+        tag_all_viewports_redraw()
+        return {'RUNNING_MODAL'}
+
 CLASSES = (
     BIOMASS_OT_pick_segment,
+    BIOMASS_OT_draw_spine,
 )

@@ -1,6 +1,12 @@
 import bpy
 from .utils import tag_all_viewports_redraw
 
+class BiomassSpinePoint(bpy.types.PropertyGroup):
+    co: bpy.props.FloatVectorProperty(name="Coordinates", size=3, default=(0.0, 0.0, 0.0))
+
+class BiomassSpineItem(bpy.types.PropertyGroup):
+    name: bpy.props.StringProperty(name="Name", default="Spine")
+
 class BiomassBoundaryItem(bpy.types.PropertyGroup):
     name: bpy.props.StringProperty(name="Name", default="Boundary")
     edge_indices: bpy.props.StringProperty(name="Edge Indices", default="")
@@ -35,8 +41,27 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
         update=tag_all_viewports_redraw
     )
 
+    spine_items: bpy.props.CollectionProperty(type=BiomassSpineItem)
+    active_spine_index: bpy.props.IntProperty(
+        name="Active Spine Index",
+        default=-1,
+        update=tag_all_viewports_redraw
+    )
+    spine_points: bpy.props.CollectionProperty(type=BiomassSpinePoint)
+    active_spine_point_index: bpy.props.IntProperty(
+        name="Active Spine Point Index",
+        default=-1,
+        update=tag_all_viewports_redraw
+    )
+    spine_length: bpy.props.FloatProperty(name="Spine Length (cm)", precision=2, default=0.0)
+
     show_overlays: bpy.props.BoolProperty(
         name="Show Overlays",
+        default=True,
+        update=tag_all_viewports_redraw
+    )
+    show_spine: bpy.props.BoolProperty(
+        name="Spine",
         default=True,
         update=tag_all_viewports_redraw
     )
@@ -46,7 +71,7 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
         update=tag_all_viewports_redraw
     )
     show_active_highlight: bpy.props.BoolProperty(
-        name="Highlight Segment",
+        name="Segments",
         default=True,
         update=tag_all_viewports_redraw
     )
@@ -61,5 +86,7 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
 CLASSES = (
     BiomassBoundaryItem,
     BiomassSegmentItem,
+    BiomassSpinePoint,
+    BiomassSpineItem,
     BiomassObjectSettings,
 )

@@ -2,7 +2,7 @@ import bpy
 import bmesh
 from mathutils import Vector
 from collections import defaultdict, deque
-from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name
+from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name, recalculate_spine_length
 
 class BIOMASS_OT_add_boundary(bpy.types.Operator):
     bl_idname = "biomass.add_boundary"
@@ -272,7 +272,7 @@ class BIOMASS_OT_clear_all_boundaries(bpy.types.Operator):
 
 class BIOMASS_OT_calculate_mass(bpy.types.Operator):
     bl_idname = "biomass.calculate_mass"
-    bl_label = "Calculate Mass"
+    bl_label = "Calculate"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -283,6 +283,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
         obj = context.active_object
         settings = obj.biomass_settings
         ensure_mesh_attributes(obj.data)
+        recalculate_spine_length(obj)
 
         if "biomass_cut_indices" in obj:
             del obj["biomass_cut_indices"]
@@ -400,7 +401,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
         settings.volume_error_pct = (diff / uncut_vol * 100.0) if uncut_vol > 1e-8 else 0.0
 
         tag_all_viewports_redraw()
-        self.report({'INFO'}, f"Calculation finished. Mass: {total_m:.1f} kg | Error: {diff:.5f} m³")
+        self.report({'INFO'}, f"Calculation finished. Spine: {settings.spine_length:.2f} cm | Mass: {total_m:.1f} kg | Error: {diff:.5f} m³")
         return {'FINISHED'}
 
 class BIOMASS_OT_remove_segment_item(bpy.types.Operator):
@@ -458,6 +459,63 @@ class BIOMASS_OT_clear_all_segments(bpy.types.Operator):
         self.report({'INFO'}, "All segments cleared.")
         return {'FINISHED'}
 
+class BIOMASS_OT_remove_spine_point(bpy.types.Operator):
+    bl_idname = "biomass.remove_spine_point"
+    bl_label = "Delete"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        if not obj or obj.type != 'MESH':
+            return False
+        settings = obj.biomass_settings
+        return 0 <= settings.active_spine_point_index < len(settings.spine_points)
+
+    def execute(self, context):
+        obj = context.active_object
+        settings = obj.biomass_settings
+        idx = settings.active_spine_point_index
+
+        while len(settings.spine_points) > idx:
+            settings.spine_points.remove(len(settings.spine_points) - 1)
+
+        if len(settings.spine_points) == 0:
+            settings.spine_items.clear()
+            settings.active_spine_index = -1
+            settings.active_spine_point_index = -1
+        else:
+            settings.active_spine_point_index = len(settings.spine_points) - 1
+
+        tag_all_viewports_redraw()
+        self.report({'INFO'}, "Selected spine point and following points deleted.")
+        return {'FINISHED'}
+
+class BIOMASS_OT_clear_spine(bpy.types.Operator):
+    bl_idname = "biomass.clear_spine"
+    bl_label = "Delete All"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        if not obj or obj.type != 'MESH':
+            return False
+        settings = obj.biomass_settings
+        return len(settings.spine_points) > 0 or len(settings.spine_items) > 0
+
+    def execute(self, context):
+        obj = context.active_object
+        settings = obj.biomass_settings
+        settings.spine_points.clear()
+        settings.spine_items.clear()
+        settings.active_spine_index = -1
+        settings.active_spine_point_index = -1
+        settings.spine_length = 0.0
+        tag_all_viewports_redraw()
+        self.report({'INFO'}, "Spine cleared.")
+        return {'FINISHED'}
+
 CLASSES = (
     BIOMASS_OT_add_boundary,
     BIOMASS_OT_symmetrize_boundary,
@@ -466,4 +524,6 @@ CLASSES = (
     BIOMASS_OT_calculate_mass,
     BIOMASS_OT_remove_segment_item,
     BIOMASS_OT_clear_all_segments,
+    BIOMASS_OT_remove_spine_point,
+    BIOMASS_OT_clear_spine,
 )

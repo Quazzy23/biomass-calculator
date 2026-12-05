@@ -1,6 +1,7 @@
 import bpy
 import bmesh
 from collections import defaultdict
+from mathutils import Vector
 
 ATTR_CUT_EDGE = "biomass_cut_edge"        # INT, Domain: EDGE
 ATTR_SEGMENT_ID = "biomass_segment_id"    # INT, Domain: FACE
@@ -140,3 +141,18 @@ def get_ordered_vertices_from_edges(edges):
         if len(ordered) > len(edges) + 1:
             break
     return ordered
+
+def recalculate_spine_length(obj):
+    """Вычисляет длину позвоночника в сантиметрах в мировых координатах"""
+    if not obj or not hasattr(obj, "biomass_settings"):
+        return 0.0
+    settings = obj.biomass_settings
+    pts = settings.spine_points
+    if len(pts) < 2:
+        settings.spine_length = 0.0
+        return 0.0
+    matrix = obj.matrix_world
+    world_pts = [matrix @ Vector(pt.co) for pt in pts]
+    total_m = sum((world_pts[i + 1] - world_pts[i]).length for i in range(len(world_pts) - 1))
+    settings.spine_length = total_m * 100.0
+    return settings.spine_length
