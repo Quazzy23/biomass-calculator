@@ -188,23 +188,58 @@ class BIOMASS_OT_draw_spine(bpy.types.Operator):
                             return area, r
         return None, None
 
+    def get_symmetry_axis(self, obj, settings, ray_dir_loc=None):
+        # 1. Если точки уже есть — держим уже выбранную плоскость
+        if len(settings.spine_points) > 0:
+            sum_x = sum(abs(pt.co[0]) for pt in settings.spine_points)
+            sum_y = sum(abs(pt.co[1]) for pt in settings.spine_points)
+            if sum_x > sum_y + 1e-4:
+                return 'Y'
+            elif sum_y > sum_x + 1e-4:
+                return 'X'
+
+        # 2. При первой точке смотрим, с какого бока пользователь смотрит на модель
+        if ray_dir_loc is not None:
+            if abs(ray_dir_loc.x) > abs(ray_dir_loc.y):
+                return 'X'  # Взгляд сбоку вдоль X -> плоскость X=0
+            else:
+                return 'Y'  # Взгляд сбоку вдоль Y -> плоскость Y=0
+
+        dims = obj.dimensions
+        return 'Y' if dims.x >= dims.y else 'X'
+
     def raycast_symmetry_plane(self, obj, region, rv3d, coord):
+        settings = obj.biomass_settings
+
         view_vector = view3d_utils.region_2d_to_vector_3d(region, rv3d, coord)
         ray_origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, coord)
 
         matrix_inv = obj.matrix_world.inverted()
         ray_orig_loc = matrix_inv @ ray_origin
-        ray_dir_loc = matrix_inv.to_3x3() @ view_vector
+        ray_dir_loc = (matrix_inv.to_3x3() @ view_vector).normalized()
 
-        if abs(ray_dir_loc.y) < 1e-6:
-            return None
+        axis = self.get_symmetry_axis(obj, settings, ray_dir_loc)
 
-        t = -ray_orig_loc.y / ray_dir_loc.y
-        if rv3d.is_perspective and t <= 0.0:
-            return None
+        dir_comp = ray_dir_loc.x if axis == 'X' else ray_dir_loc.y
+        orig_comp = ray_orig_loc.x if axis == 'X' else ray_orig_loc.y
 
-        hit_loc = ray_orig_loc + ray_dir_loc * t
-        hit_loc.y = 0.0
+        hit_loc = None
+        if abs(dir_comp) > 1e-4:
+            t = -orig_comp / dir_comp
+            if not (rv3d.is_perspective and t <= 0.0):
+                hit_loc = ray_orig_loc + ray_dir_loc * t
+
+        if hit_loc is None:
+            hit, loc, norm, f_idx = obj.ray_cast(ray_orig_loc, ray_dir_loc, distance=10000.0)
+            if hit:
+                hit_loc = loc
+
+        if hit_loc is not None:
+            if axis == 'X':
+                hit_loc.x = 0.0
+            else:
+                hit_loc.y = 0.0
+
         return hit_loc
 
     def modal(self, context, event):
