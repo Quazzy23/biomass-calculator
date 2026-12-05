@@ -2,7 +2,7 @@ import bpy
 import bmesh
 from mathutils import Vector
 from collections import defaultdict, deque
-from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name, recalculate_spine_length
+from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name, recalculate_spine_length, format_mass, format_volume, format_length
 
 class BIOMASS_OT_add_boundary(bpy.types.Operator):
     bl_idname = "biomass.add_boundary"
@@ -401,7 +401,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
         settings.volume_error_pct = (diff / uncut_vol * 100.0) if uncut_vol > 1e-8 else 0.0
 
         tag_all_viewports_redraw()
-        self.report({'INFO'}, f"Calculation finished. Spine: {settings.spine_length:.2f} cm | Mass: {total_m:.1f} kg | Error: {diff:.5f} m³")
+        self.report({'INFO'}, f"Calculation finished. Spine: {format_length(settings.spine_length)} | Mass: {format_mass(total_m)} | Error: {format_volume(diff)}")
         return {'FINISHED'}
 
 class BIOMASS_OT_remove_segment_item(bpy.types.Operator):

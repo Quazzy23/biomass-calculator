@@ -22,8 +22,8 @@ class BiomassSegmentItem(bpy.types.PropertyGroup):
         step=100.0,
         precision=1
     )
-    volume: bpy.props.FloatProperty(name="Volume (m³)", precision=4, default=0.0)
-    mass: bpy.props.FloatProperty(name="Mass (kg)", precision=1, default=0.0)
+    volume: bpy.props.FloatProperty(name="Volume (m³)", precision=6, default=0.0)
+    mass: bpy.props.FloatProperty(name="Mass (kg)", precision=4, default=0.0)
     face_count: bpy.props.IntProperty(name="Faces", default=0)
 
 class BiomassObjectSettings(bpy.types.PropertyGroup):
@@ -53,7 +53,7 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
         default=-1,
         update=tag_all_viewports_redraw
     )
-    spine_length: bpy.props.FloatProperty(name="Spine Length (cm)", precision=2, default=0.0)
+    spine_length: bpy.props.FloatProperty(name="Spine Length (m)", precision=4, default=0.0)
 
     show_overlays: bpy.props.BoolProperty(
         name="Show Overlays",
@@ -76,10 +76,10 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
         update=tag_all_viewports_redraw
     )
 
-    total_volume: bpy.props.FloatProperty(name="Total Volume", precision=4, default=0.0)
-    total_mass: bpy.props.FloatProperty(name="Total Mass", precision=1, default=0.0)
-    uncut_volume: bpy.props.FloatProperty(name="Uncut Volume", precision=4, default=0.0)
-    volume_error_diff: bpy.props.FloatProperty(name="Diff Error", precision=4, default=0.0)
+    total_volume: bpy.props.FloatProperty(name="Total Volume", precision=6, default=0.0)
+    total_mass: bpy.props.FloatProperty(name="Total Mass", precision=4, default=0.0)
+    uncut_volume: bpy.props.FloatProperty(name="Uncut Volume", precision=6, default=0.0)
+    volume_error_diff: bpy.props.FloatProperty(name="Diff Error", precision=6, default=0.0)
     volume_error_pct: bpy.props.FloatProperty(name="Error (%)", precision=4, default=0.0)
     is_manifold: bpy.props.BoolProperty(name="Watertight", default=True)
 

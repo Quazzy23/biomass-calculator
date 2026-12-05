@@ -1,4 +1,5 @@
 import bpy
+from .utils import format_mass, format_volume, format_length
 
 class BIOMASS_UL_boundary_list(bpy.types.UIList):
     def filter_items(self, context, data, propname):
@@ -37,16 +38,10 @@ class BIOMASS_UL_segment_list(bpy.types.UIList):
             
             split3 = split2.split(factor=0.5)
             c3 = split3.row(align=True)
-            if item.volume > 0.00001:
-                c3.label(text=f"{item.volume:.3f}")
-            else:
-                c3.label(text="")
+            c3.label(text=format_volume(item.volume))
                 
             c4 = split3.row(align=True)
-            if item.mass > 0.0001:
-                c4.label(text=f"{item.mass:.1f}")
-            else:
-                c4.label(text="")
+            c4.label(text=format_mass(item.mass))
 
 # 1. Вкладка: Виртуальные границы
 class BIOMASS_PT_boundaries_panel(bpy.types.Panel):
@@ -108,8 +103,8 @@ class BIOMASS_PT_segments_panel(bpy.types.Panel):
             split2 = split.split(factor=0.38)
             split2.label(text="Density (kg/m³)")
             split3 = split2.split(factor=0.5)
-            split3.label(text="Volume (m³)")
-            split3.label(text="Mass (kg)")
+            split3.label(text="Volume")
+            split3.label(text="Mass")
 
             layout.template_list(
                 "BIOMASS_UL_segment_list", "",
@@ -177,20 +172,20 @@ class BIOMASS_PT_results_panel(bpy.types.Panel):
 
         col = layout.column(align=True)
         col.separator(factor=0.5)
-        col.label(text=f"Spine Length: {settings.spine_length:.2f} cm")
-        col.label(text=f"Total Volume: {settings.total_volume:.4f} m³")
+        col.label(text=f"Spine Length: {format_length(settings.spine_length)}")
+        col.label(text=f"Total Volume: {format_volume(settings.total_volume)}")
         
-        avg_density = (settings.total_mass / settings.total_volume) if settings.total_volume > 1e-8 else 0.0
+        avg_density = (settings.total_mass / settings.total_volume) if settings.total_volume > 1e-12 else 0.0
         col.label(text=f"Average Density: {avg_density:.1f} kg/m³")
         
-        col.label(text=f"Total Mass: {settings.total_mass:.1f} kg")
+        col.label(text=f"Total Mass: {format_mass(settings.total_mass)}")
         
         col.separator()
-        col.label(text=f"Mesh Uncut Volume: {settings.uncut_volume:.4f} m³")
+        col.label(text=f"Mesh Uncut Volume: {format_volume(settings.uncut_volume)}")
 
         err_diff = settings.volume_error_diff
         err_pct = settings.volume_error_pct
-        col.label(text=f"Convergence Error: {err_diff:.5f} m³ ({err_pct:.3f}%)")
+        col.label(text=f"Convergence Error: {format_volume(err_diff)} ({err_pct:.3f}%)")
 
         if not settings.is_manifold:
             layout.label(text="Warning: Model is non-manifold!", icon='ERROR')

@@ -143,7 +143,7 @@ def get_ordered_vertices_from_edges(edges):
     return ordered
 
 def recalculate_spine_length(obj):
-    """Вычисляет длину позвоночника в сантиметрах в мировых координатах"""
+    """Вычисляет чистую сырую длину позвоночника в метрах в мировых координатах"""
     if not obj or not hasattr(obj, "biomass_settings"):
         return 0.0
     settings = obj.biomass_settings
@@ -154,5 +154,64 @@ def recalculate_spine_length(obj):
     matrix = obj.matrix_world
     world_pts = [matrix @ Vector(pt.co) for pt in pts]
     total_m = sum((world_pts[i + 1] - world_pts[i]).length for i in range(len(world_pts) - 1))
-    settings.spine_length = total_m * 100.0
+    settings.spine_length = total_m
     return settings.spine_length
+
+def format_mass(kg: float) -> str:
+    """Адаптивное форматирование массы от нанограмм до мегатонн (2 знака)"""
+    val = abs(kg)
+    if val >= 1e9:
+        return f"{kg / 1e9:.2f} Mt"
+    elif val >= 1e6:
+        return f"{kg / 1e6:.2f} kt"
+    elif val >= 1000.0:
+        return f"{kg / 1000.0:.2f} t"
+    elif val >= 1.0:
+        return f"{kg:.2f} kg"
+    elif val >= 0.001:
+        return f"{kg * 1e3:.2f} g"
+    elif val >= 1e-6:
+        return f"{kg * 1e6:.2f} mg"
+    elif val >= 1e-9:
+        return f"{kg * 1e9:.2f} µg"
+    elif val > 0.0:
+        return f"{kg * 1e12:.2f} ng"
+    return "0.00 kg"
+
+def format_volume(m3: float) -> str:
+    """Адаптивное форматирование объема с шагом 1000: от µm³ до km³ (2 знака)"""
+    val = abs(m3)
+    if val >= 1e9:
+        return f"{m3 / 1e9:.2f} km³"
+    elif val >= 1e6:
+        return f"{m3 / 1e6:.2f} hm³"
+    elif val >= 1e3:
+        return f"{m3 / 1e3:.2f} dam³"
+    elif val >= 1.0:
+        return f"{m3:.2f} m³"
+    elif val >= 0.001:
+        return f"{m3 * 1e3:.2f} dm³"
+    elif val >= 1e-6:
+        return f"{m3 * 1e6:.2f} cm³"
+    elif val >= 1e-9:
+        return f"{m3 * 1e9:.2f} mm³"
+    elif val > 0.0:
+        return f"{m3 * 1e18:.2f} µm³"
+    return "0.00 m³"
+
+def format_length(m: float) -> str:
+    """Адаптивное форматирование длины от нанометров до километров (2 знака)"""
+    val = abs(m)
+    if val >= 1000.0:
+        return f"{m / 1000.0:.2f} km"
+    elif val >= 1.0:
+        return f"{m:.2f} m"
+    elif val >= 0.01:
+        return f"{m * 100.0:.2f} cm"
+    elif val >= 0.001:
+        return f"{m * 1000.0:.2f} mm"
+    elif val >= 1e-6:
+        return f"{m * 1e6:.2f} µm"
+    elif val > 0.0:
+        return f"{m * 1e9:.2f} nm"
+    return "0.00 m"
