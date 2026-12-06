@@ -7,6 +7,7 @@ from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_a
 class BIOMASS_OT_add_boundary(bpy.types.Operator):
     bl_idname = "biomass.add_boundary"
     bl_label = "Add Virtual Boundary"
+    bl_description = "Convert selected closed edge loop in Edit Mode into a virtual boundary"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -88,6 +89,7 @@ def detect_symmetry_axis(bm, source_verts, tolerance):
 class BIOMASS_OT_symmetrize_boundary(bpy.types.Operator):
     bl_idname = "biomass.symmetrize_boundary"
     bl_label = "Symmetrize Boundary"
+    bl_description = "Create a mirrored virtual boundary across the model symmetry plane"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -189,6 +191,7 @@ class BIOMASS_OT_symmetrize_boundary(bpy.types.Operator):
 class BIOMASS_OT_remove_boundary_item(bpy.types.Operator):
     bl_idname = "biomass.remove_boundary_item"
     bl_label = "Delete"
+    bl_description = "Delete the selected virtual boundary"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -238,6 +241,7 @@ class BIOMASS_OT_remove_boundary_item(bpy.types.Operator):
 class BIOMASS_OT_clear_all_boundaries(bpy.types.Operator):
     bl_idname = "biomass.clear_all_boundaries"
     bl_label = "Delete All"
+    bl_description = "Delete all virtual boundaries from the mesh"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -273,6 +277,7 @@ class BIOMASS_OT_clear_all_boundaries(bpy.types.Operator):
 class BIOMASS_OT_calculate_mass(bpy.types.Operator):
     bl_idname = "biomass.calculate_mass"
     bl_label = "Calculate"
+    bl_description = "Calculate volume, mass, and curve lengths for the segmented model"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -409,6 +414,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
 class BIOMASS_OT_remove_segment_item(bpy.types.Operator):
     bl_idname = "biomass.remove_segment_item"
     bl_label = "Delete"
+    bl_description = "Delete the selected segment and unassign its faces"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -439,6 +445,7 @@ class BIOMASS_OT_remove_segment_item(bpy.types.Operator):
 class BIOMASS_OT_clear_all_segments(bpy.types.Operator):
     bl_idname = "biomass.clear_all_segments"
     bl_label = "Delete All"
+    bl_description = "Delete all segments and clear face assignments"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -464,6 +471,7 @@ class BIOMASS_OT_clear_all_segments(bpy.types.Operator):
 class BIOMASS_OT_remove_curve_item(bpy.types.Operator):
     bl_idname = "biomass.remove_curve_item"
     bl_label = "Delete"
+    bl_description = "Delete the selected virtual curve"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -488,6 +496,7 @@ class BIOMASS_OT_remove_curve_item(bpy.types.Operator):
 class BIOMASS_OT_clear_all_curves(bpy.types.Operator):
     bl_idname = "biomass.clear_all_curves"
     bl_label = "Delete All"
+    bl_description = "Delete all virtual curves"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod

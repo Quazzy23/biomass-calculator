@@ -9,6 +9,7 @@ from .draw_overlay import _axis_guide
 class BIOMASS_OT_pick_segment(bpy.types.Operator):
     bl_idname = "biomass.pick_segment"
     bl_label = "Pick Segment"
+    bl_description = "Interactively select mesh islands bounded by virtual boundaries using eyedropper"
     bl_options = {'REGISTER', 'UNDO'}
 
     target_obj_name: bpy.props.StringProperty()
@@ -151,6 +152,7 @@ class BIOMASS_OT_pick_segment(bpy.types.Operator):
 class BIOMASS_OT_draw_curve(bpy.types.Operator):
     bl_idname = "biomass.draw_curve"
     bl_label = "Draw Curve"
+    bl_description = "Draw or edit virtual curves in 3D (RMB add point, G move, X delete, S snap mode)"
     bl_options = {'REGISTER', 'UNDO'}
 
     _is_running = False

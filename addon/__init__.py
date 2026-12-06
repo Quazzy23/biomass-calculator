@@ -1,7 +1,7 @@
 bl_info = {
     "name": "BioMass Calculator",
     "author": "Quazzy Inc",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > BioMass Tab",
     "description": "Non-destructive volume and mass calculation of 3D models segmented by virtual edge boundaries.",

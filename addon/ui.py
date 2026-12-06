@@ -75,6 +75,7 @@ class BIOMASS_PT_boundaries_panel(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "BioMass"
+    bl_order = 20
 
     def draw(self, context):
         layout = self.layout
@@ -110,6 +111,7 @@ class BIOMASS_PT_segments_panel(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "BioMass"
+    bl_order = 30
 
     def draw(self, context):
         layout = self.layout
@@ -149,6 +151,7 @@ class BIOMASS_PT_curves_panel(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "BioMass"
+    bl_order = 10
 
     def draw(self, context):
         layout = self.layout
@@ -191,6 +194,7 @@ class BIOMASS_PT_results_panel(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "BioMass"
+    bl_order = 40
 
     def draw(self, context):
         layout = self.layout
@@ -237,6 +241,7 @@ class BIOMASS_PT_overlays_panel(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "BioMass"
+    bl_order = 50
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
@@ -257,9 +262,9 @@ CLASSES = (
     BIOMASS_UL_boundary_list,
     BIOMASS_UL_segment_list,
     BIOMASS_UL_curve_list,
+    BIOMASS_PT_curves_panel,
     BIOMASS_PT_boundaries_panel,
     BIOMASS_PT_segments_panel,
-    BIOMASS_PT_curves_panel,
     BIOMASS_PT_results_panel,
     BIOMASS_PT_overlays_panel,
 )
