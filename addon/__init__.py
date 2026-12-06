@@ -14,16 +14,16 @@ import importlib
 from . import utils
 from . import properties
 from . import operators
-from . import modal_picker
 from . import draw_overlay
+from . import modal_picker
 from . import ui
 
 if "bpy" in locals():
     importlib.reload(utils)
     importlib.reload(properties)
     importlib.reload(operators)
-    importlib.reload(modal_picker)
     importlib.reload(draw_overlay)
+    importlib.reload(modal_picker)
     importlib.reload(ui)
 
 MODULES = (

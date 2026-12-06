@@ -1,5 +1,6 @@
 import bpy
 from .utils import format_mass, format_volume, format_length
+from .modal_picker import BIOMASS_OT_draw_curve
 
 class BIOMASS_UL_boundary_list(bpy.types.UIList):
     def filter_items(self, context, data, propname):
@@ -14,6 +15,30 @@ class BIOMASS_UL_boundary_list(bpy.types.UIList):
             row = layout.row(align=True)
             row.label(text="", icon='EDGESEL')
             row.prop(item, "name", text="", emboss=False)
+
+class BIOMASS_UL_curve_list(bpy.types.UIList):
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        flt_flags = [self.bitflag_filter_item] * len(items)
+        flt_neworder = list(range(len(items)))
+        return flt_flags, flt_neworder
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        if self.layout_type in {'DEFAULT', 'COMPACT'}:
+            row = layout.row(align=True)
+            split = row.split(factor=0.68)
+
+            c1 = split.row(align=True)
+            c1.prop(item, "show_in_results", text="")
+            c1.label(text="", icon='CURVE_DATA')
+            c1.prop(item, "name", text="", emboss=False)
+
+            c2 = split.row(align=True)
+            c2.alignment = 'RIGHT'
+            if item.length > 0.0:
+                c2.label(text=format_length(item.length))
+            else:
+                c2.label(text="")
 
 class BIOMASS_UL_segment_list(bpy.types.UIList):
     def filter_items(self, context, data, propname):
@@ -117,10 +142,10 @@ class BIOMASS_PT_segments_panel(bpy.types.Panel):
             row.operator("biomass.remove_segment_item", text="Delete", icon='REMOVE')
             row.operator("biomass.clear_all_segments", text="Delete All", icon='TRASH')
 
-# 2.5. Вкладка: Длина позвоночника
-class BIOMASS_PT_spine_panel(bpy.types.Panel):
-    bl_label = "Spine Length"
-    bl_idname = "BIOMASS_PT_spine_panel"
+# 2.5. Вкладка: Виртуальные кривые (Длины)
+class BIOMASS_PT_curves_panel(bpy.types.Panel):
+    bl_label = "Virtual Curves"
+    bl_idname = "BIOMASS_PT_curves_panel"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = "BioMass"
@@ -132,23 +157,32 @@ class BIOMASS_PT_spine_panel(bpy.types.Panel):
             return
         settings = obj.biomass_settings
 
-        layout.operator("biomass.draw_spine", text="Draw Spine", icon='CURVE_DATA')
+        op = layout.operator("biomass.draw_curve", text="Add Curve", icon='ADD')
+        op.mode = 'ADD'
+        row = layout.row(align=True)
+        row.prop(settings, "snap_center", toggle=True)
+        row.prop(settings, "snap_volume", toggle=True)
+        row.prop(settings, "snap_surface", toggle=True)
 
-        if len(settings.spine_items) > 0:
+        if len(settings.curves) > 0:
             layout.separator(factor=0.5)
-            is_active = (settings.active_spine_index == 0)
-            box = layout.box()
-            row = box.row(align=True)
-            row.operator(
-                "biomass.draw_spine",
-                text=settings.spine_items[0].name,
-                icon='CURVE_DATA',
-                emboss=is_active,
-                depress=is_active
+            layout.template_list(
+                "BIOMASS_UL_curve_list", "",
+                settings, "curves",
+                settings, "active_curve_index",
+                rows=3,
+                sort_lock=True
             )
             row = layout.row(align=True)
-            row.operator("biomass.remove_spine_point", text="Delete", icon='REMOVE')
-            row.operator("biomass.clear_spine", text="Delete All", icon='TRASH')
+            op_edit = row.operator(
+                "biomass.draw_curve",
+                text="Edit",
+                icon='GREASEPENCIL',
+                depress=BIOMASS_OT_draw_curve._is_running
+            )
+            op_edit.mode = 'EDIT'
+            row.operator("biomass.remove_curve_item", text="Delete", icon='REMOVE')
+            row.operator("biomass.clear_all_curves", text="Delete All", icon='TRASH')
 
 # 3. Вкладка: Результаты расчетов
 class BIOMASS_PT_results_panel(bpy.types.Panel):
@@ -172,10 +206,16 @@ class BIOMASS_PT_results_panel(bpy.types.Panel):
 
         col = layout.column(align=True)
         col.separator(factor=0.5)
-        col.label(text=f"Spine Length: {format_length(settings.spine_length)}")
+
+        shown_curves = [c for c in settings.curves if c.show_in_results]
+        if len(shown_curves) > 0:
+            for c in shown_curves:
+                col.label(text=f"Length ({c.name}): {format_length(c.length)}")
+            col.separator()
+
         col.label(text=f"Total Volume: {format_volume(settings.total_volume)}")
         
-        avg_density = (settings.total_mass / settings.total_volume) if settings.total_volume > 1e-12 else 0.0
+        avg_density = settings.average_density if settings.total_volume > 1e-12 else 0.0
         col.label(text=f"Average Density: {avg_density:.1f} kg/m³")
         
         col.label(text=f"Total Mass: {format_mass(settings.total_mass)}")
@@ -209,16 +249,17 @@ class BIOMASS_PT_overlays_panel(bpy.types.Panel):
         layout.prop(settings, "show_overlays")
         if settings.show_overlays:
             row = layout.row(align=True)
-            row.prop(settings, "show_spine")
+            row.prop(settings, "show_curves")
             row.prop(settings, "show_membranes")
             row.prop(settings, "show_active_highlight")
 
 CLASSES = (
     BIOMASS_UL_boundary_list,
     BIOMASS_UL_segment_list,
+    BIOMASS_UL_curve_list,
     BIOMASS_PT_boundaries_panel,
     BIOMASS_PT_segments_panel,
-    BIOMASS_PT_spine_panel,
+    BIOMASS_PT_curves_panel,
     BIOMASS_PT_results_panel,
     BIOMASS_PT_overlays_panel,
 )

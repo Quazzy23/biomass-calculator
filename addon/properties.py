@@ -1,11 +1,64 @@
 import bpy
 from .utils import tag_all_viewports_redraw
 
-class BiomassSpinePoint(bpy.types.PropertyGroup):
+_updating_snap_flags = False
+
+def _on_snap_center_update(self, context):
+    global _updating_snap_flags
+    if _updating_snap_flags:
+        return
+    _updating_snap_flags = True
+    try:
+        if self.snap_center:
+            self.snap_volume = False
+            self.snap_surface = False
+    finally:
+        _updating_snap_flags = False
+    tag_all_viewports_redraw()
+
+def _on_snap_volume_update(self, context):
+    global _updating_snap_flags
+    if _updating_snap_flags:
+        return
+    _updating_snap_flags = True
+    try:
+        if self.snap_volume:
+            self.snap_center = False
+            self.snap_surface = False
+    finally:
+        _updating_snap_flags = False
+    tag_all_viewports_redraw()
+
+def _on_snap_surface_update(self, context):
+    global _updating_snap_flags
+    if _updating_snap_flags:
+        return
+    _updating_snap_flags = True
+    try:
+        if self.snap_surface:
+            self.snap_center = False
+            self.snap_volume = False
+    finally:
+        _updating_snap_flags = False
+    tag_all_viewports_redraw()
+
+class BiomassCurvePoint(bpy.types.PropertyGroup):
     co: bpy.props.FloatVectorProperty(name="Coordinates", size=3, default=(0.0, 0.0, 0.0))
 
-class BiomassSpineItem(bpy.types.PropertyGroup):
-    name: bpy.props.StringProperty(name="Name", default="Spine")
+class BiomassCurveItem(bpy.types.PropertyGroup):
+    name: bpy.props.StringProperty(name="Name", default="Curve")
+    length: bpy.props.FloatProperty(name="Length (m)", precision=4, default=0.0)
+    show_in_results: bpy.props.BoolProperty(
+        name="Show in Results",
+        default=True,
+        update=tag_all_viewports_redraw
+    )
+    points: bpy.props.CollectionProperty(type=BiomassCurvePoint)
+    active_point_index: bpy.props.IntProperty(
+        name="Active Point Index",
+        default=-1,
+        update=tag_all_viewports_redraw
+    )
 
 class BiomassBoundaryItem(bpy.types.PropertyGroup):
     name: bpy.props.StringProperty(name="Name", default="Boundary")
@@ -41,27 +94,40 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
         update=tag_all_viewports_redraw
     )
 
-    spine_items: bpy.props.CollectionProperty(type=BiomassSpineItem)
-    active_spine_index: bpy.props.IntProperty(
-        name="Active Spine Index",
-        default=-1,
+    curves: bpy.props.CollectionProperty(type=BiomassCurveItem)
+    active_curve_index: bpy.props.IntProperty(
+        name="Active Curve Index",
+        default=0,
         update=tag_all_viewports_redraw
     )
-    spine_points: bpy.props.CollectionProperty(type=BiomassSpinePoint)
-    active_spine_point_index: bpy.props.IntProperty(
-        name="Active Spine Point Index",
-        default=-1,
-        update=tag_all_viewports_redraw
+    snap_center: bpy.props.BoolProperty(
+        name="Center",
+        description="Snap to center symmetry plane (X/Y/Z=0 by view)",
+        default=False,
+        update=_on_snap_center_update
+    )
+    snap_volume: bpy.props.BoolProperty(
+        name="Volume",
+        description="Place point at the center of mesh thickness (double raycast)",
+        default=True,
+        update=_on_snap_volume_update
+    )
+    snap_surface: bpy.props.BoolProperty(
+        name="Surface",
+        description="Place point on mesh surface",
+        default=False,
+        update=_on_snap_surface_update
     )
     spine_length: bpy.props.FloatProperty(name="Spine Length (m)", precision=4, default=0.0)
+    average_density: bpy.props.FloatProperty(name="Average Density (kg/m³)", precision=1, default=0.0)
 
     show_overlays: bpy.props.BoolProperty(
         name="Show Overlays",
         default=True,
         update=tag_all_viewports_redraw
     )
-    show_spine: bpy.props.BoolProperty(
-        name="Spine",
+    show_curves: bpy.props.BoolProperty(
+        name="Curves",
         default=True,
         update=tag_all_viewports_redraw
     )
@@ -86,7 +152,7 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
 CLASSES = (
     BiomassBoundaryItem,
     BiomassSegmentItem,
-    BiomassSpinePoint,
-    BiomassSpineItem,
+    BiomassCurvePoint,
+    BiomassCurveItem,
     BiomassObjectSettings,
 )

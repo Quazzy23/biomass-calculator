@@ -2,7 +2,7 @@ import bpy
 import bmesh
 from mathutils import Vector
 from collections import defaultdict, deque
-from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name, recalculate_spine_length, format_mass, format_volume, format_length
+from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name, recalculate_curves_length, format_mass, format_volume, format_length
 
 class BIOMASS_OT_add_boundary(bpy.types.Operator):
     bl_idname = "biomass.add_boundary"
@@ -283,7 +283,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
         obj = context.active_object
         settings = obj.biomass_settings
         ensure_mesh_attributes(obj.data)
-        recalculate_spine_length(obj)
+        recalculate_curves_length(obj)
 
         if "biomass_cut_indices" in obj:
             del obj["biomass_cut_indices"]
@@ -307,6 +307,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
             
             settings.total_volume = 0.0
             settings.total_mass = 0.0
+            settings.average_density = 0.0
             settings.uncut_volume = 0.0
             settings.volume_error_diff = 0.0
             settings.volume_error_pct = 0.0
@@ -395,6 +396,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
 
         settings.total_volume = total_vol
         settings.total_mass = total_m
+        settings.average_density = (total_m / total_vol) if total_vol > 1e-12 else 0.0
 
         diff = abs(calculated_sum_vol - uncut_vol)
         settings.volume_error_diff = diff
@@ -459,61 +461,48 @@ class BIOMASS_OT_clear_all_segments(bpy.types.Operator):
         self.report({'INFO'}, "All segments cleared.")
         return {'FINISHED'}
 
-class BIOMASS_OT_remove_spine_point(bpy.types.Operator):
-    bl_idname = "biomass.remove_spine_point"
+class BIOMASS_OT_remove_curve_item(bpy.types.Operator):
+    bl_idname = "biomass.remove_curve_item"
     bl_label = "Delete"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
         obj = context.active_object
-        if not obj or obj.type != 'MESH':
-            return False
-        settings = obj.biomass_settings
-        return 0 <= settings.active_spine_point_index < len(settings.spine_points)
+        return obj and obj.type == 'MESH' and len(obj.biomass_settings.curves) > 0
 
     def execute(self, context):
         obj = context.active_object
         settings = obj.biomass_settings
-        idx = settings.active_spine_point_index
+        idx = settings.active_curve_index
 
-        while len(settings.spine_points) > idx:
-            settings.spine_points.remove(len(settings.spine_points) - 1)
-
-        if len(settings.spine_points) == 0:
-            settings.spine_items.clear()
-            settings.active_spine_index = -1
-            settings.active_spine_point_index = -1
-        else:
-            settings.active_spine_point_index = len(settings.spine_points) - 1
+        if 0 <= idx < len(settings.curves):
+            settings.curves.remove(idx)
+            if idx >= len(settings.curves):
+                settings.active_curve_index = max(0, len(settings.curves) - 1)
 
         tag_all_viewports_redraw()
-        self.report({'INFO'}, "Selected spine point and following points deleted.")
+        self.report({'INFO'}, "Curve deleted.")
         return {'FINISHED'}
 
-class BIOMASS_OT_clear_spine(bpy.types.Operator):
-    bl_idname = "biomass.clear_spine"
+class BIOMASS_OT_clear_all_curves(bpy.types.Operator):
+    bl_idname = "biomass.clear_all_curves"
     bl_label = "Delete All"
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
     def poll(cls, context):
         obj = context.active_object
-        if not obj or obj.type != 'MESH':
-            return False
-        settings = obj.biomass_settings
-        return len(settings.spine_points) > 0 or len(settings.spine_items) > 0
+        return obj and obj.type == 'MESH' and len(obj.biomass_settings.curves) > 0
 
     def execute(self, context):
         obj = context.active_object
         settings = obj.biomass_settings
-        settings.spine_points.clear()
-        settings.spine_items.clear()
-        settings.active_spine_index = -1
-        settings.active_spine_point_index = -1
+        settings.curves.clear()
+        settings.active_curve_index = 0
         settings.spine_length = 0.0
         tag_all_viewports_redraw()
-        self.report({'INFO'}, "Spine cleared.")
+        self.report({'INFO'}, "All curves cleared.")
         return {'FINISHED'}
 
 CLASSES = (
@@ -524,6 +513,6 @@ CLASSES = (
     BIOMASS_OT_calculate_mass,
     BIOMASS_OT_remove_segment_item,
     BIOMASS_OT_clear_all_segments,
-    BIOMASS_OT_remove_spine_point,
-    BIOMASS_OT_clear_spine,
+    BIOMASS_OT_remove_curve_item,
+    BIOMASS_OT_clear_all_curves,
 )

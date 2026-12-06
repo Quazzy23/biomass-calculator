@@ -142,20 +142,31 @@ def get_ordered_vertices_from_edges(edges):
             break
     return ordered
 
-def recalculate_spine_length(obj):
-    """Вычисляет чистую сырую длину позвоночника в метрах в мировых координатах"""
+def recalculate_curves_length(obj):
+    """Вычисляет сырые длины всех кривых в метрах в мировых координатах"""
     if not obj or not hasattr(obj, "biomass_settings"):
         return 0.0
     settings = obj.biomass_settings
-    pts = settings.spine_points
-    if len(pts) < 2:
-        settings.spine_length = 0.0
-        return 0.0
     matrix = obj.matrix_world
-    world_pts = [matrix @ Vector(pt.co) for pt in pts]
-    total_m = sum((world_pts[i + 1] - world_pts[i]).length for i in range(len(world_pts) - 1))
-    settings.spine_length = total_m
-    return settings.spine_length
+
+    spine_val = 0.0
+    for curve in settings.curves:
+        pts = curve.points
+        if len(pts) >= 2:
+            world_pts = [matrix @ Vector(pt.co) for pt in pts]
+            curve.length = sum((world_pts[i + 1] - world_pts[i]).length for i in range(len(world_pts) - 1))
+        else:
+            curve.length = 0.0
+
+        # Сохраняем spine_length для обратной совместимости API
+        if "spine" in curve.name.lower() and spine_val == 0.0:
+            spine_val = curve.length
+
+    if spine_val == 0.0 and len(settings.curves) > 0:
+        spine_val = settings.curves[0].length
+
+    settings.spine_length = spine_val
+    return spine_val
 
 def format_mass(kg: float) -> str:
     """Адаптивное форматирование массы от нанограмм до мегатонн (2 знака)"""

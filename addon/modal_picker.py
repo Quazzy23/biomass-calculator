@@ -1,9 +1,10 @@
 import bpy
 import bmesh
 from bpy_extras import view3d_utils
-from mathutils import Vector
+from mathutils import Vector, geometry
 from collections import deque
 from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw
+from .draw_overlay import _axis_guide
 
 class BIOMASS_OT_pick_segment(bpy.types.Operator):
     bl_idname = "biomass.pick_segment"
@@ -147,22 +148,27 @@ class BIOMASS_OT_pick_segment(bpy.types.Operator):
 
         self.report({'INFO'}, f"Created {new_item.name} ({len(island_face_indices)} faces)")
 
-class BIOMASS_OT_draw_spine(bpy.types.Operator):
-    bl_idname = "biomass.draw_spine"
-    bl_label = "Draw Spine"
+class BIOMASS_OT_draw_curve(bpy.types.Operator):
+    bl_idname = "biomass.draw_curve"
+    bl_label = "Draw Curve"
     bl_options = {'REGISTER', 'UNDO'}
 
     _is_running = False
+    _request_stop = False
     target_obj_name: bpy.props.StringProperty()
+    mode: bpy.props.EnumProperty(
+        items=[('ADD', 'Add', 'Add new curve and draw'),
+               ('EDIT', 'Edit', 'Edit current active curve')],
+        default='EDIT'
+    )
 
     @classmethod
     def poll(cls, context):
         return context.active_object and context.active_object.type == 'MESH'
 
     def cleanup_ui(self, context, obj=None):
-        BIOMASS_OT_draw_spine._is_running = False
-        if obj and hasattr(obj, "biomass_settings"):
-            obj.biomass_settings.active_spine_index = -1
+        BIOMASS_OT_draw_curve._is_running = False
+        _axis_guide["active"] = False
         try:
             context.window.cursor_modal_restore()
         except Exception:
@@ -175,6 +181,48 @@ class BIOMASS_OT_draw_spine(bpy.types.Operator):
                     pass
         tag_all_viewports_redraw()
 
+    def get_snap_mode(self, settings):
+        if settings.snap_center:
+            return 'CENTER'
+        if settings.snap_volume:
+            return 'VOLUME'
+        if settings.snap_surface:
+            return 'SURFACE'
+        return 'FREE'
+
+    def update_header(self, context, settings):
+        if self.is_grabbing:
+            if self.axis_lock:
+                space_lbl = "Local" if self.axis_space == 'LOCAL' else "Global"
+                axis_info = f"[{space_lbl} {self.axis_lock}]"
+            else:
+                axis_info = f"[{self.get_snap_mode(settings).capitalize()}]"
+            msg = f"Move Point {axis_info}: X/Y/Z axis | LMB/Enter confirm | RMB/ESC cancel"
+        else:
+            mode_label = self.get_snap_mode(settings).capitalize()
+            msg = f"Draw Curve [{mode_label}]: RMB add | LMB select | G move | X del | Ctrl+Z undo | S snap | Tab/ESC finish"
+
+        for area in context.screen.areas:
+            if area.type == 'VIEW_3D':
+                try:
+                    area.header_text_set(msg)
+                except Exception:
+                    pass
+
+    def take_snapshot(self, curve_idx, curve):
+        return (curve_idx, [tuple(pt.co) for pt in curve.points], curve.active_point_index)
+
+    def restore_snapshot(self, settings, snapshot):
+        c_idx, pts_data, active_pt_idx = snapshot
+        if 0 <= c_idx < len(settings.curves):
+            settings.active_curve_index = c_idx
+            curve = settings.curves[c_idx]
+            curve.points.clear()
+            for co in pts_data:
+                pt = curve.points.add()
+                pt.co = co
+            curve.active_point_index = active_pt_idx
+
     def get_view3d_window_at(self, context, mx, my):
         for area in context.screen.areas:
             if area.type == 'VIEW_3D':
@@ -185,31 +233,113 @@ class BIOMASS_OT_draw_spine(bpy.types.Operator):
                 for r in area.regions:
                     if r.type == 'WINDOW':
                         if r.x <= mx <= r.x + r.width and r.y <= my <= r.y + r.height:
+                            ui_right = r.x + r.width
+                            top_edge = r.y + r.height
+                            for reg in area.regions:
+                                if reg.type == 'UI' and reg.width > 1 and reg.x > r.x + r.width * 0.5:
+                                    ui_right = min(ui_right, reg.x)
+                                elif reg.type in {'HEADER', 'TOOL_HEADER'} and reg.height > 1 and reg.y > r.y + r.height * 0.5:
+                                    top_edge = min(top_edge, reg.y)
+
+                            ui_scale = context.preferences.system.ui_scale
+                            gizmo_w = 135 * ui_scale
+                            gizmo_h = 250 * ui_scale
+                            if (ui_right - gizmo_w <= mx <= ui_right) and (top_edge - gizmo_h <= my <= top_edge):
+                                return None, None
+
                             return area, r
         return None, None
 
-    def get_symmetry_axis(self, obj, settings, ray_dir_loc=None):
-        # 1. Если точки уже есть — держим уже выбранную плоскость
-        if len(settings.spine_points) > 0:
-            sum_x = sum(abs(pt.co[0]) for pt in settings.spine_points)
-            sum_y = sum(abs(pt.co[1]) for pt in settings.spine_points)
-            if sum_x > sum_y + 1e-4:
-                return 'Y'
-            elif sum_y > sum_x + 1e-4:
-                return 'X'
+    def get_active_window_region(self, context, mx, my):
+        area, region = self.get_view3d_window_at(context, mx, my)
+        if area and region:
+            return area, region
+        for a in context.screen.areas:
+            if a.type == 'VIEW_3D':
+                r = next((reg for reg in a.regions if reg.type == 'WINDOW'), None)
+                if r:
+                    return a, r
+        return None, None
 
-        # 2. При первой точке смотрим, с какого бока пользователь смотрит на модель
-        if ray_dir_loc is not None:
-            if abs(ray_dir_loc.x) > abs(ray_dir_loc.y):
-                return 'X'  # Взгляд сбоку вдоль X -> плоскость X=0
+    def get_axis_dir_world(self, obj, axis_char, axis_space):
+        vec = Vector((1.0, 0.0, 0.0)) if axis_char == 'X' else (Vector((0.0, 1.0, 0.0)) if axis_char == 'Y' else Vector((0.0, 0.0, 1.0)))
+        if axis_space == 'LOCAL':
+            return (obj.matrix_world.to_3x3() @ vec).normalized()
+        return vec
+
+    def update_axis_guide(self, obj):
+        if self.is_grabbing and self.axis_lock is not None and self.grab_orig_co is not None:
+            orig_world = obj.matrix_world @ self.grab_orig_co
+            axis_dir = self.get_axis_dir_world(obj, self.axis_lock, self.axis_space)
+            extent = max(obj.dimensions.length * 50.0, 1000.0)
+            _axis_guide["active"] = True
+            _axis_guide["origin"] = orig_world
+            _axis_guide["dir"] = axis_dir * extent
+            _axis_guide["axis"] = self.axis_lock
+        else:
+            _axis_guide["active"] = False
+
+    def pick_axis_from_2d_drag(self, obj, region, rv3d, orig_pt_co, drag_vec_2d, axis_space):
+        if drag_vec_2d.length < 1e-4:
+            return None
+        drag_dir = drag_vec_2d.normalized()
+
+        orig_world = obj.matrix_world @ orig_pt_co
+        p0 = view3d_utils.location_3d_to_region_2d(region, rv3d, orig_world)
+        if p0 is None:
+            return None
+
+        step = max(rv3d.view_distance * 0.05, 1e-4)
+        best_axis = None
+        best_score = -1.0
+
+        for ax in ('X', 'Y', 'Z'):
+            d3 = self.get_axis_dir_world(obj, ax, axis_space)
+            p1 = view3d_utils.location_3d_to_region_2d(region, rv3d, orig_world + d3 * step)
+            if p1 is None:
+                continue
+            v2 = p1 - p0
+            if v2.length < 1e-5:
+                continue
+            score = abs(v2.normalized().dot(drag_dir))
+            if score > best_score:
+                best_score = score
+                best_axis = ax
+
+        return best_axis
+
+    def calc_axis_constrained_loc(self, obj, region, rv3d, coord, orig_pt_co, axis_char, axis_space):
+        orig_world = obj.matrix_world @ orig_pt_co
+        axis_dir = self.get_axis_dir_world(obj, axis_char, axis_space)
+
+        view_vector = view3d_utils.region_2d_to_vector_3d(region, rv3d, coord).normalized()
+        ray_origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, coord)
+
+        if abs(axis_dir.dot(view_vector)) > 0.999:
+            return None
+
+        res = geometry.intersect_line_line(
+            orig_world, orig_world + axis_dir,
+            ray_origin, ray_origin + view_vector
+        )
+        if res is not None:
+            closest_on_axis = res[0]
+            return obj.matrix_world.inverted() @ closest_on_axis
+        return None
+
+    def calc_point_loc(self, obj, region, rv3d, coord, snap_mode, active_curve=None, orig_pt_co=None):
+        if snap_mode == 'FREE':
+            if orig_pt_co is not None:
+                depth_world = obj.matrix_world @ orig_pt_co
+            elif active_curve is not None and len(active_curve.points) > 0:
+                idx = active_curve.active_point_index
+                ref_pt = active_curve.points[idx] if (0 <= idx < len(active_curve.points)) else active_curve.points[-1]
+                depth_world = obj.matrix_world @ Vector(ref_pt.co)
             else:
-                return 'Y'  # Взгляд сбоку вдоль Y -> плоскость Y=0
+                depth_world = obj.matrix_world.translation
 
-        dims = obj.dimensions
-        return 'Y' if dims.x >= dims.y else 'X'
-
-    def raycast_symmetry_plane(self, obj, region, rv3d, coord):
-        settings = obj.biomass_settings
+            world_pos = view3d_utils.region_2d_to_location_3d(region, rv3d, coord, depth_world)
+            return obj.matrix_world.inverted() @ world_pos
 
         view_vector = view3d_utils.region_2d_to_vector_3d(region, rv3d, coord)
         ray_origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, coord)
@@ -218,73 +348,291 @@ class BIOMASS_OT_draw_spine(bpy.types.Operator):
         ray_orig_loc = matrix_inv @ ray_origin
         ray_dir_loc = (matrix_inv.to_3x3() @ view_vector).normalized()
 
-        axis = self.get_symmetry_axis(obj, settings, ray_dir_loc)
+        if snap_mode == 'CENTER':
+            abs_x = abs(ray_dir_loc.x)
+            abs_y = abs(ray_dir_loc.y)
+            abs_z = abs(ray_dir_loc.z)
 
-        dir_comp = ray_dir_loc.x if axis == 'X' else ray_dir_loc.y
-        orig_comp = ray_orig_loc.x if axis == 'X' else ray_orig_loc.y
+            if abs_x >= abs_y and abs_x >= abs_z:
+                axis = 'X'
+            elif abs_y >= abs_x and abs_y >= abs_z:
+                axis = 'Y'
+            else:
+                axis = 'Z'
 
-        hit_loc = None
-        if abs(dir_comp) > 1e-4:
-            t = -orig_comp / dir_comp
-            if not (rv3d.is_perspective and t <= 0.0):
-                hit_loc = ray_orig_loc + ray_dir_loc * t
+            dir_comp = getattr(ray_dir_loc, axis.lower())
+            orig_comp = getattr(ray_orig_loc, axis.lower())
 
-        if hit_loc is None:
+            hit_loc = None
+            if abs(dir_comp) > 1e-4:
+                t = -orig_comp / dir_comp
+                if not (rv3d.is_perspective and t <= 0.0):
+                    hit_loc = ray_orig_loc + ray_dir_loc * t
+
+            if hit_loc is None:
+                hit, loc, norm, f_idx = obj.ray_cast(ray_orig_loc, ray_dir_loc, distance=10000.0)
+                if hit:
+                    hit_loc = loc
+
+            if hit_loc is not None:
+                setattr(hit_loc, axis.lower(), 0.0)
+                return hit_loc
+            return None
+
+        elif snap_mode == 'VOLUME':
+            hit1, loc1, norm1, f1 = obj.ray_cast(ray_orig_loc, ray_dir_loc, distance=10000.0)
+            if hit1:
+                bb = obj.bound_box
+                diag = (Vector(bb[6]) - Vector(bb[0])).length
+                eps = max(diag * 1e-5, 1e-6)
+                hit2, loc2, norm2, f2 = obj.ray_cast(loc1 + ray_dir_loc * eps, ray_dir_loc, distance=10000.0)
+                if hit2:
+                    return (loc1 + loc2) * 0.5
+                return loc1
+
+            if orig_pt_co is not None:
+                depth_world = obj.matrix_world @ orig_pt_co
+                world_pos = view3d_utils.region_2d_to_location_3d(region, rv3d, coord, depth_world)
+                return matrix_inv @ world_pos
+            return None
+
+        else:  # 'SURFACE'
             hit, loc, norm, f_idx = obj.ray_cast(ray_orig_loc, ray_dir_loc, distance=10000.0)
             if hit:
-                hit_loc = loc
-
-        if hit_loc is not None:
-            if axis == 'X':
-                hit_loc.x = 0.0
-            else:
-                hit_loc.y = 0.0
-
-        return hit_loc
+                return loc
+            depth_world = (obj.matrix_world @ orig_pt_co) if orig_pt_co is not None else obj.matrix_world.translation
+            world_pos = view3d_utils.region_2d_to_location_3d(region, rv3d, coord, depth_world)
+            return matrix_inv @ world_pos
 
     def modal(self, context, event):
         obj = bpy.data.objects.get(self.target_obj_name)
+        if BIOMASS_OT_draw_curve._request_stop:
+            BIOMASS_OT_draw_curve._request_stop = False
+            self.cleanup_ui(context, obj)
+            return {'FINISHED'}
+
         if not obj or context.active_object != obj:
             self.cleanup_ui(context, obj)
             return {'CANCELLED'}
 
         settings = obj.biomass_settings
-
-        if event.type == 'ESC' and event.value == 'PRESS':
+        if len(settings.curves) == 0:
             self.cleanup_ui(context, obj)
-            self.report({'INFO'}, "Spine editing finished.")
             return {'FINISHED'}
 
-        if event.type in {'MIDDLEMOUSE', 'WHEELUPMOUSE', 'WHEELDOWNMOUSE', 'TRACKPADPAN', 'TRACKPADZOOM'}:
-            return {'PASS_THROUGH'}
+        if settings.active_curve_index < 0 or settings.active_curve_index >= len(settings.curves):
+            settings.active_curve_index = max(0, len(settings.curves) - 1)
 
-        area, region = self.get_view3d_window_at(context, event.mouse_x, event.mouse_y)
+        active_curve = settings.curves[settings.active_curve_index]
 
-        if self.is_dragging and event.type == 'MOUSEMOVE':
-            drag_area = area
-            drag_region = region
-            if not drag_area or not drag_region:
-                for a in context.screen.areas:
-                    if a.type == 'VIEW_3D':
-                        r = next((reg for reg in a.regions if reg.type == 'WINDOW'), None)
-                        if r:
-                            drag_area, drag_region = a, r
-                            break
-            if drag_area and drag_region:
-                coord = (event.mouse_x - drag_region.x, event.mouse_y - drag_region.y)
-                rv3d = drag_area.spaces.active.region_3d
-                hit_loc = self.raycast_symmetry_plane(obj, drag_region, rv3d, coord)
-                idx = settings.active_spine_point_index
-                if hit_loc is not None and 0 <= idx < len(settings.spine_points):
-                    settings.spine_points[idx].co = hit_loc
+        # 1. ОБРАБОТКА РЕЖИМА ПЕРЕМЕЩЕНИЯ (G - Grab)
+        if self.is_grabbing:
+            pt_idx = active_curve.active_point_index
+            if 0 <= pt_idx < len(active_curve.points):
+                target_pt = active_curve.points[pt_idx]
+
+                # Выбор оси по зажатию колёсика мыши (СКМ) как в Blender
+                if event.type == 'MIDDLEMOUSE' and event.value == 'PRESS':
+                    area, region = self.get_active_window_region(context, event.mouse_x, event.mouse_y)
+                    if region:
+                        self.is_mmb_selecting = True
+                        self.mmb_moved = False
+                        self.mmb_start_2d = Vector((event.mouse_x - region.x, event.mouse_y - region.y))
+                    return {'RUNNING_MODAL'}
+
+                if event.type == 'MIDDLEMOUSE' and event.value == 'RELEASE':
+                    self.is_mmb_selecting = False
+                    if not self.mmb_moved and self.axis_lock is not None:
+                        self.axis_lock = None
+                        self.update_axis_guide(obj)
+                        self.update_header(context, settings)
+                        tag_all_viewports_redraw()
+                    return {'RUNNING_MODAL'}
+
+                # Ограничение по осям X / Y / Z (Global -> Local -> Снять ось)
+                if event.type in {'X', 'Y', 'Z'} and event.value == 'PRESS':
+                    if self.axis_lock != event.type:
+                        self.axis_lock = event.type
+                        self.axis_space = 'GLOBAL'
+                    elif self.axis_space == 'GLOBAL':
+                        self.axis_space = 'LOCAL'
+                    else:
+                        self.axis_lock = None
+                        self.axis_space = 'GLOBAL'
+
+                    self.update_axis_guide(obj)
+                    self.update_header(context, settings)
+
+                    area, region = self.get_active_window_region(context, event.mouse_x, event.mouse_y)
+                    if area and region:
+                        coord = (event.mouse_x - region.x, event.mouse_y - region.y)
+                        rv3d = area.spaces.active.region_3d
+                        if self.axis_lock is not None:
+                            hit_loc = self.calc_axis_constrained_loc(
+                                obj, region, rv3d, coord, self.grab_orig_co, self.axis_lock, self.axis_space
+                            )
+                        else:
+                            hit_loc = self.calc_point_loc(
+                                obj, region, rv3d, coord, self.get_snap_mode(settings),
+                                active_curve=active_curve, orig_pt_co=self.grab_orig_co
+                            )
+                        if hit_loc is not None:
+                            target_pt.co = hit_loc
                     tag_all_viewports_redraw()
+                    return {'RUNNING_MODAL'}
+
+                if event.type == 'MOUSEMOVE':
+                    area, region = self.get_active_window_region(context, event.mouse_x, event.mouse_y)
+                    if area and region:
+                        coord = (event.mouse_x - region.x, event.mouse_y - region.y)
+                        rv3d = area.spaces.active.region_3d
+
+                        # Если держим колёсико — динамически подбираем ось по вектору сдвига
+                        if self.is_mmb_selecting and self.mmb_start_2d is not None:
+                            delta_2d = Vector(coord) - self.mmb_start_2d
+                            if delta_2d.length >= 6.0:
+                                self.mmb_moved = True
+                                best_ax = self.pick_axis_from_2d_drag(
+                                    obj, region, rv3d, self.grab_orig_co, delta_2d, self.axis_space
+                                )
+                                if best_ax and best_ax != self.axis_lock:
+                                    self.axis_lock = best_ax
+                                    self.update_axis_guide(obj)
+                                    self.update_header(context, settings)
+
+                        if self.axis_lock is not None:
+                            hit_loc = self.calc_axis_constrained_loc(
+                                obj, region, rv3d, coord, self.grab_orig_co, self.axis_lock, self.axis_space
+                            )
+                        else:
+                            hit_loc = self.calc_point_loc(
+                                obj, region, rv3d, coord, self.get_snap_mode(settings),
+                                active_curve=active_curve, orig_pt_co=self.grab_orig_co
+                            )
+                        if hit_loc is not None:
+                            target_pt.co = hit_loc
+                        tag_all_viewports_redraw()
+                    return {'RUNNING_MODAL'}
+
+                if event.type in {'LEFTMOUSE', 'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS':
+                    if self.grab_orig_snapshot is not None:
+                        self.undo_stack.append(self.grab_orig_snapshot)
+                        if len(self.undo_stack) > 100:
+                            self.undo_stack.pop(0)
+                        self.redo_stack.clear()
+                        self.grab_orig_snapshot = None
+                    self.is_grabbing = False
+                    self.is_mmb_selecting = False
+                    self.axis_lock = None
+                    self.axis_space = 'GLOBAL'
+                    self.update_axis_guide(obj)
+                    self.update_header(context, settings)
+                    tag_all_viewports_redraw()
+                    return {'RUNNING_MODAL'}
+
+                if event.type in {'RIGHTMOUSE', 'ESC'} and event.value == 'PRESS':
+                    target_pt.co = self.grab_orig_co
+                    self.is_grabbing = False
+                    self.is_mmb_selecting = False
+                    self.axis_lock = None
+                    self.axis_space = 'GLOBAL'
+                    self.update_axis_guide(obj)
+                    self.update_header(context, settings)
+                    tag_all_viewports_redraw()
+                    return {'RUNNING_MODAL'}
+
             return {'RUNNING_MODAL'}
 
-        if self.is_dragging and event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
-            self.is_dragging = False
+        # 2. ОБЫЧНЫЙ РЕЖИМ
+        if event.type in {'ESC', 'TAB'} and event.value == 'PRESS':
+            self.cleanup_ui(context, obj)
+            self.report({'INFO'}, "Curve editing finished.")
+            return {'FINISHED'}
+
+        if event.type in {
+            'MIDDLEMOUSE', 'WHEELUPMOUSE', 'WHEELDOWNMOUSE',
+            'TRACKPADPAN', 'TRACKPADZOOM',
+            'NUMPAD_1', 'NUMPAD_2', 'NUMPAD_3', 'NUMPAD_4', 'NUMPAD_5',
+            'NUMPAD_6', 'NUMPAD_7', 'NUMPAD_8', 'NUMPAD_9', 'NUMPAD_0',
+            'NUMPAD_PERIOD', 'NUMPAD_PLUS', 'NUMPAD_MINUS', 'ACCENT_GRAVE', 'HOME'
+        }:
+            return {'PASS_THROUGH'}
+
+        # Отмена (Ctrl+Z) и Повтор (Ctrl+Shift+Z)
+        if event.type == 'Z' and event.ctrl and event.value == 'PRESS':
+            if event.shift:
+                if len(self.redo_stack) > 0:
+                    curr = self.take_snapshot(settings.active_curve_index, active_curve)
+                    self.undo_stack.append(curr)
+                    snap = self.redo_stack.pop()
+                    self.restore_snapshot(settings, snap)
+                    tag_all_viewports_redraw()
+            else:
+                if len(self.undo_stack) > 0:
+                    curr = self.take_snapshot(settings.active_curve_index, active_curve)
+                    self.redo_stack.append(curr)
+                    snap = self.undo_stack.pop()
+                    self.restore_snapshot(settings, snap)
+                    tag_all_viewports_redraw()
+                else:
+                    self.report({'INFO'}, "Nothing to undo.")
+            return {'RUNNING_MODAL'}
+
+        # Быстрое переключение режима привязки на клавишу S
+        if event.type == 'S' and event.value == 'PRESS':
+            curr = self.get_snap_mode(settings)
+            order = ['CENTER', 'VOLUME', 'SURFACE', 'FREE']
+            nxt = order[(order.index(curr) + 1) % len(order)]
+            settings.snap_center = False
+            settings.snap_volume = False
+            settings.snap_surface = False
+            if nxt == 'CENTER':
+                settings.snap_center = True
+            elif nxt == 'VOLUME':
+                settings.snap_volume = True
+            elif nxt == 'SURFACE':
+                settings.snap_surface = True
+            self.update_header(context, settings)
             tag_all_viewports_redraw()
             return {'RUNNING_MODAL'}
 
+        # Запуск перемещения по клавише G
+        if event.type == 'G' and event.value == 'PRESS':
+            pt_idx = active_curve.active_point_index
+            if 0 <= pt_idx < len(active_curve.points):
+                self.is_grabbing = True
+                self.is_mmb_selecting = False
+                self.mmb_moved = False
+                self.mmb_start_2d = None
+                self.axis_lock = None
+                self.axis_space = 'GLOBAL'
+                self.grab_orig_co = Vector(active_curve.points[pt_idx].co)
+                self.grab_orig_snapshot = self.take_snapshot(settings.active_curve_index, active_curve)
+                self.update_axis_guide(obj)
+                self.update_header(context, settings)
+                return {'RUNNING_MODAL'}
+            else:
+                self.report({'INFO'}, "Select a point first with Left-Click!")
+                return {'RUNNING_MODAL'}
+
+        # Удаление выделенной точки по клавише X или Delete
+        if event.type in {'X', 'DEL'} and event.value == 'PRESS':
+            pt_idx = active_curve.active_point_index
+            if 0 <= pt_idx < len(active_curve.points):
+                self.undo_stack.append(self.take_snapshot(settings.active_curve_index, active_curve))
+                if len(self.undo_stack) > 100:
+                    self.undo_stack.pop(0)
+                self.redo_stack.clear()
+
+                active_curve.points.remove(pt_idx)
+                if len(active_curve.points) == 0:
+                    active_curve.active_point_index = -1
+                else:
+                    active_curve.active_point_index = min(pt_idx, len(active_curve.points) - 1)
+                tag_all_viewports_redraw()
+            return {'RUNNING_MODAL'}
+
+        area, region = self.get_view3d_window_at(context, event.mouse_x, event.mouse_y)
         if not area or not region:
             try:
                 context.window.cursor_modal_restore()
@@ -300,28 +648,33 @@ class BIOMASS_OT_draw_spine(bpy.types.Operator):
         coord = (event.mouse_x - region.x, event.mouse_y - region.y)
         rv3d = area.spaces.active.region_3d
 
+        # ПКМ: Добавить новую точку
         if event.type == 'RIGHTMOUSE' and event.value == 'PRESS':
-            hit_loc = self.raycast_symmetry_plane(obj, region, rv3d, coord)
+            hit_loc = self.calc_point_loc(
+                obj, region, rv3d, coord, self.get_snap_mode(settings), active_curve=active_curve
+            )
             if hit_loc is not None:
-                if len(settings.spine_items) == 0:
-                    item = settings.spine_items.add()
-                    item.name = "Spine"
-                    settings.active_spine_index = 0
-                new_pt = settings.spine_points.add()
+                self.undo_stack.append(self.take_snapshot(settings.active_curve_index, active_curve))
+                if len(self.undo_stack) > 100:
+                    self.undo_stack.pop(0)
+                self.redo_stack.clear()
+
+                new_pt = active_curve.points.add()
                 new_pt.co = hit_loc
-                settings.active_spine_point_index = len(settings.spine_points) - 1
+                active_curve.active_point_index = len(active_curve.points) - 1
                 tag_all_viewports_redraw()
             else:
-                self.report({'WARNING'}, "View is parallel to symmetry plane (Y=0). Orbit slightly.")
+                self.report({'WARNING'}, "Click directly on the mesh (Volume mode)!")
             return {'RUNNING_MODAL'}
 
+        # ЛКМ: Выделить точку (без перетаскивания)
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
             matrix = obj.matrix_world
             best_idx = -1
             best_dist = 15.0
             cursor_2d = Vector(coord)
 
-            for i, pt in enumerate(settings.spine_points):
+            for i, pt in enumerate(active_curve.points):
                 pt_2d = view3d_utils.location_3d_to_region_2d(region, rv3d, matrix @ Vector(pt.co))
                 if pt_2d is not None:
                     dist = (pt_2d - cursor_2d).length
@@ -329,18 +682,29 @@ class BIOMASS_OT_draw_spine(bpy.types.Operator):
                         best_dist = dist
                         best_idx = i
 
-            settings.active_spine_point_index = best_idx
-            self.is_dragging = (best_idx >= 0)
+            active_curve.active_point_index = best_idx
             tag_all_viewports_redraw()
             return {'RUNNING_MODAL'}
 
         return {'RUNNING_MODAL'}
 
     def invoke(self, context, event):
-        if BIOMASS_OT_draw_spine._is_running:
+        obj = context.active_object
+        if BIOMASS_OT_draw_curve._is_running:
+            if self.mode == 'ADD' and obj and obj.type == 'MESH':
+                settings = obj.biomass_settings
+                new_item = settings.curves.add()
+                new_item.name = f"Curve {len(settings.curves)}"
+                settings.active_curve_index = len(settings.curves) - 1
+                tag_all_viewports_redraw()
+                return {'CANCELLED'}
+            elif self.mode == 'EDIT':
+                BIOMASS_OT_draw_curve._request_stop = True
+                self.cleanup_ui(context, obj)
+                return {'CANCELLED'}
             return {'CANCELLED'}
 
-        obj = context.active_object
+        BIOMASS_OT_draw_curve._request_stop = False
         if not obj or obj.type != 'MESH':
             self.report({'WARNING'}, "Select a mesh object!")
             return {'CANCELLED'}
@@ -349,20 +713,29 @@ class BIOMASS_OT_draw_spine(bpy.types.Operator):
             bpy.ops.object.mode_set(mode='OBJECT')
 
         self.target_obj_name = obj.name
-        self.is_dragging = False
+        self.is_grabbing = False
+        self.is_mmb_selecting = False
+        self.mmb_moved = False
+        self.mmb_start_2d = None
+        self.axis_lock = None
+        self.axis_space = 'GLOBAL'
+        self.grab_orig_co = None
+        self.grab_orig_snapshot = None
+        self.undo_stack = []
+        self.redo_stack = []
 
         settings = obj.biomass_settings
-        if len(settings.spine_items) == 0:
-            item = settings.spine_items.add()
-            item.name = "Spine"
+        if self.mode == 'ADD' or len(settings.curves) == 0:
+            new_item = settings.curves.add()
+            new_item.name = f"Curve {len(settings.curves)}"
+            settings.active_curve_index = len(settings.curves) - 1
 
-        BIOMASS_OT_draw_spine._is_running = True
-        settings.active_spine_index = 0
+        if settings.active_curve_index >= len(settings.curves):
+            settings.active_curve_index = max(0, len(settings.curves) - 1)
 
+        BIOMASS_OT_draw_curve._is_running = True
         context.window.cursor_modal_set('CROSS')
-        for area in context.screen.areas:
-            if area.type == 'VIEW_3D':
-                area.header_text_set("Draw Spine: Right-Click add point | Left-Click select/drag | ESC finish")
+        self.update_header(context, settings)
 
         context.window_manager.modal_handler_add(self)
         tag_all_viewports_redraw()
@@ -370,5 +743,5 @@ class BIOMASS_OT_draw_spine(bpy.types.Operator):
 
 CLASSES = (
     BIOMASS_OT_pick_segment,
-    BIOMASS_OT_draw_spine,
+    BIOMASS_OT_draw_curve,
 )

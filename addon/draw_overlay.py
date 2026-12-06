@@ -11,6 +11,7 @@ from .utils import ATTR_SEGMENT_ID
 _draw_handler = None
 _draw_pixel_handler = None
 _highlight_cache = {}
+_axis_guide = {"active": False, "origin": None, "dir": None, "axis": 'X'}
 
 def triangulate_3d_loop(world_coords):
     n = len(world_coords)
@@ -162,10 +163,41 @@ def draw_viewport_overlays():
                 shader.uniform_float("color", (0.0, 0.7, 1.0, 0.2))
                 batch_high.draw(shader)
 
-        # Отрисовка линии позвоночника (Spine) сквозь меш с альфой 0.6
-        if settings.show_spine and len(settings.spine_points) >= 2:
+        # Отрисовка всех кривых сквозь меш (активная — яркая, остальные — тусклые)
+        if settings.show_curves and len(settings.curves) > 0:
             matrix = obj.matrix_world
-            spine_world = [matrix @ Vector(pt.co) for pt in settings.spine_points]
+            region = context.region
+            poly_shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+
+            gpu.state.blend_set('ALPHA')
+            gpu.state.depth_test_set('NONE')
+            gpu.state.depth_mask_set(False)
+
+            for c_idx, curve in enumerate(settings.curves):
+                if len(curve.points) < 2:
+                    continue
+                is_active = (c_idx == settings.active_curve_index)
+                alpha_line = 0.9 if is_active else 0.25
+                width_line = 3.5 if is_active else 2.0
+
+                curve_world = [matrix @ Vector(pt.co) for pt in curve.points]
+
+                poly_shader.bind()
+                poly_shader.uniform_float("viewportSize", (region.width, region.height))
+                poly_shader.uniform_float("lineWidth", width_line)
+                poly_shader.uniform_float("color", (1.0, 0.85, 0.0, alpha_line))
+
+                batch_curve = batch_for_shader(poly_shader, 'LINE_STRIP', {"pos": curve_world})
+                batch_curve.draw(poly_shader)
+
+        # Отрисовка оси (X/Y/Z) в стиле Blender по цветам текущей темы
+        if _axis_guide.get("active") and _axis_guide.get("origin") is not None and _axis_guide.get("dir") is not None:
+            orig = _axis_guide["origin"]
+            d = _axis_guide["dir"]
+            axis_name = _axis_guide.get("axis", 'X')
+
+            ui_theme = context.preferences.themes[0].user_interface
+            theme_col = ui_theme.axis_x if axis_name == 'X' else (ui_theme.axis_y if axis_name == 'Y' else ui_theme.axis_z)
 
             gpu.state.blend_set('ALPHA')
             gpu.state.depth_test_set('NONE')
@@ -175,11 +207,11 @@ def draw_viewport_overlays():
             region = context.region
             poly_shader.bind()
             poly_shader.uniform_float("viewportSize", (region.width, region.height))
-            poly_shader.uniform_float("lineWidth", 3.0)
-            poly_shader.uniform_float("color", (1.0, 0.85, 0.0, 0.6))
+            poly_shader.uniform_float("lineWidth", 1.0)
+            poly_shader.uniform_float("color", (theme_col[0], theme_col[1], theme_col[2], 0.6))
 
-            batch_spine = batch_for_shader(poly_shader, 'LINE_STRIP', {"pos": spine_world})
-            batch_spine.draw(poly_shader)
+            batch_axis = batch_for_shader(poly_shader, 'LINES', {"pos": [orig - d, orig + d]})
+            batch_axis.draw(poly_shader)
 
     except Exception as e:
         print(f"[BioMass GPU Draw Error]: {e}")
@@ -207,9 +239,15 @@ def draw_spine_nodes_2d():
         return
 
     settings = getattr(obj, "biomass_settings", None)
-    if not settings or not settings.show_overlays or not settings.show_spine:
+    if not settings or not settings.show_overlays or not settings.show_curves:
         return
-    if len(settings.spine_points) == 0:
+    if len(settings.curves) == 0:
+        return
+    if not (0 <= settings.active_curve_index < len(settings.curves)):
+        return
+
+    active_curve = settings.curves[settings.active_curve_index]
+    if len(active_curve.points) == 0:
         return
 
     region = context.region
@@ -220,13 +258,13 @@ def draw_spine_nodes_2d():
     try:
         shader = gpu.shader.from_builtin('UNIFORM_COLOR')
         matrix = obj.matrix_world
-        active_idx = settings.active_spine_point_index
+        active_idx = active_curve.active_point_index
 
         outline_tris = []
         yellow_tris = []
         white_tris = []
 
-        for i, pt in enumerate(settings.spine_points):
+        for i, pt in enumerate(active_curve.points):
             world_co = matrix @ Vector(pt.co)
             pt_2d = view3d_utils.location_3d_to_region_2d(region, rv3d, world_co)
             if pt_2d is None:
