@@ -85,10 +85,7 @@ class BIOMASS_PT_boundaries_panel(bpy.types.Panel):
             return
         settings = obj.biomass_settings
 
-        if context.mode == 'EDIT_MESH':
-            layout.operator("biomass.add_boundary", text="Add Boundary", icon='ADD')
-        else:
-            layout.label(text="Switch to Edit Mode to add boundaries")
+        layout.operator("biomass.add_boundary", text="Add Boundary", icon='ADD')
 
         if len(settings.boundaries) > 0:
             layout.separator(factor=0.5)

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "BioMass Calculator",
     "author": "Quazzy Inc",
-    "version": (1, 2, 0),
+    "version": (1, 2, 1),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > BioMass Tab",
     "description": "Non-destructive volume and mass calculation of 3D models segmented by virtual edge boundaries.",
@@ -43,8 +43,12 @@ def register():
     )
 
     draw_overlay.register_draw_handler()
+    if utils.on_depsgraph_update_deselect not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(utils.on_depsgraph_update_deselect)
 
 def unregister():
+    if utils.on_depsgraph_update_deselect in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.remove(utils.on_depsgraph_update_deselect)
     draw_overlay.unregister_draw_handler()
 
     if hasattr(bpy.types.Object, "biomass_settings"):

@@ -1,7 +1,8 @@
 import bpy
 import bmesh
+import json
 from collections import defaultdict
-from mathutils import Vector
+from mathutils import Vector, Matrix
 
 ATTR_CUT_EDGE = "biomass_cut_edge"        # INT, Domain: EDGE
 ATTR_SEGMENT_ID = "biomass_segment_id"    # INT, Domain: FACE
@@ -226,3 +227,117 @@ def format_length(m: float) -> str:
     elif val > 0.0:
         return f"{m * 1e9:.2f} nm"
     return "0.00 m"
+
+_prev_selected_state = {}
+_syncing_curves = False
+
+def sync_curves_with_apply_transform(obj):
+    """Автоматически переносит точки кривых при Apply All Transforms / Set Origin"""
+    global _syncing_curves
+    if _syncing_curves or not obj or obj.type != 'MESH' or not hasattr(obj, "biomass_settings"):
+        return
+
+    settings = obj.biomass_settings
+    if len(settings.curves) == 0:
+        if settings.curve_sync_data:
+            settings.curve_sync_data = ""
+        return
+
+    mesh = obj.data
+    n = len(mesh.vertices)
+    if n == 0:
+        return
+
+    indices = sorted(set([0, n // 4, n // 2, (3 * n) // 4, n - 1]))
+    curr_m = [v for row in obj.matrix_world for v in row]
+    curr_v = [tuple(mesh.vertices[i].co) for i in indices]
+
+    if not settings.curve_sync_data:
+        _syncing_curves = True
+        try:
+            settings.curve_sync_data = json.dumps({"m": curr_m, "n": n, "idx": indices, "v": curr_v})
+        finally:
+            _syncing_curves = False
+        return
+
+    try:
+        prev = json.loads(settings.curve_sync_data)
+    except Exception:
+        _syncing_curves = True
+        try:
+            settings.curve_sync_data = json.dumps({"m": curr_m, "n": n, "idx": indices, "v": curr_v})
+        finally:
+            _syncing_curves = False
+        return
+
+    m_diff = max(abs(a - b) for a, b in zip(curr_m, prev.get("m", curr_m)))
+    if m_diff < 1e-6:
+        v_changed = (prev.get("n") != n) or (prev.get("idx") != indices) or any(
+            max(abs(a - b) for a, b in zip(cv, pv)) > 1e-6
+            for cv, pv in zip(curr_v, prev.get("v", curr_v))
+        )
+        if v_changed:
+            _syncing_curves = True
+            try:
+                settings.curve_sync_data = json.dumps({"m": curr_m, "n": n, "idx": indices, "v": curr_v})
+            finally:
+                _syncing_curves = False
+        return
+
+    # Матрица объекта изменилась: проверяем, было ли это запекание трансформаций (Apply Transforms)
+    if prev.get("n") == n and prev.get("idx") == indices:
+        pm = prev["m"]
+        m_old = Matrix((pm[0:4], pm[4:8], pm[8:12], pm[12:16]))
+        m_new = obj.matrix_world
+        try:
+            m_new_inv = m_new.inverted()
+        except ValueError:
+            return
+
+        t_mat = m_new_inv @ m_old
+        v_moved = max((Vector(cv) - Vector(pv)).length for cv, pv in zip(curr_v, prev["v"]))
+        t_match = all(
+            (t_mat @ Vector(pv) - Vector(cv)).length <= max(1e-3, Vector(cv).length * 1e-3)
+            for cv, pv in zip(curr_v, prev["v"])
+        )
+
+        if v_moved > 1e-6 and t_match:
+            _syncing_curves = True
+            try:
+                for curve in settings.curves:
+                    for pt in curve.points:
+                        pt.co = t_mat @ Vector(pt.co)
+                tag_all_viewports_redraw()
+            finally:
+                _syncing_curves = False
+
+    _syncing_curves = True
+    try:
+        settings.curve_sync_data = json.dumps({"m": curr_m, "n": n, "idx": indices, "v": curr_v})
+    finally:
+        _syncing_curves = False
+
+@bpy.app.handlers.persistent
+def on_depsgraph_update_deselect(scene, depsgraph):
+    global _prev_selected_state
+    view_layer = bpy.context.view_layer
+    if not view_layer:
+        return
+    for obj in view_layer.objects:
+        if obj.type != 'MESH' or not hasattr(obj, "biomass_settings"):
+            continue
+
+        if len(obj.biomass_settings.curves) > 0:
+            sync_curves_with_apply_transform(obj)
+
+        try:
+            is_sel = obj.select_get()
+        except Exception:
+            continue
+        key = obj.as_pointer()
+        was_sel = _prev_selected_state.get(key, is_sel)
+        _prev_selected_state[key] = is_sel
+        if was_sel and not is_sel:
+            settings = obj.biomass_settings
+            if settings.active_segment_index != -1:
+                settings.active_segment_index = -1

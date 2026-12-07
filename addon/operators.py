@@ -12,11 +12,13 @@ class BIOMASS_OT_add_boundary(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return (context.active_object and
-                context.active_object.type == 'MESH' and
-                context.mode == 'EDIT_MESH')
+        return context.active_object and context.active_object.type == 'MESH'
 
     def execute(self, context):
+        if context.mode != 'EDIT_MESH':
+            bpy.ops.object.mode_set(mode='EDIT')
+            return {'FINISHED'}
+
         obj = context.active_object
         mesh = obj.data
         ensure_mesh_attributes(mesh)
@@ -148,25 +150,52 @@ class BIOMASS_OT_symmetrize_boundary(bpy.types.Operator):
                 t = Vector((-v.co.x, v.co.y, v.co.z))
             else:
                 t = Vector((v.co.x, -v.co.y, v.co.z))
-                
-            mv = min(bm.verts, key=lambda mv_cand: (mv_cand.co - t).length_squared)
-            if (mv.co - t).length <= tolerance:
-                mirrored_ordered_verts.append(mv.index)
-            else:
-                mirrored_ordered_verts.append(mv.index)
 
-        # Маркируем рёбра между последовательными зеркальными вершинами как cut edge
-        for i in range(len(mirrored_ordered_verts)):
-            v0_idx = mirrored_ordered_verts[i]
-            v1_idx = mirrored_ordered_verts[(i + 1) % len(mirrored_ordered_verts)]
-            
+            mv = min(bm.verts, key=lambda mv_cand: (mv_cand.co - t).length_squared)
+            mirrored_ordered_verts.append(mv.index)
+
+        # Убираем подряд идущие дубликаты вершин
+        dedup_verts = []
+        for v_idx in mirrored_ordered_verts:
+            if not dedup_verts or dedup_verts[-1] != v_idx:
+                dedup_verts.append(v_idx)
+        if len(dedup_verts) > 1 and dedup_verts[0] == dedup_verts[-1]:
+            dedup_verts.pop()
+
+        def find_shortest_edge_path(v_start, v_end, max_depth=20):
+            if v_start == v_end:
+                return [], []
+            shared = set(v_start.link_edges).intersection(v_end.link_edges)
+            if shared:
+                return [next(iter(shared))], []
+            queue = deque([(v_start, [], [])])
+            visited = {v_start}
+            while queue:
+                curr, edges_path, verts_path = queue.popleft()
+                if len(edges_path) >= max_depth:
+                    continue
+                for e in curr.link_edges:
+                    nxt = e.other_vert(curr)
+                    if nxt == v_end:
+                        return edges_path + [e], verts_path
+                    if nxt not in visited:
+                        visited.add(nxt)
+                        queue.append((nxt, edges_path + [e], verts_path + [nxt.index]))
+            return [], []
+
+        # Маркируем рёбра (и автоматически достраиваем мостики по сетке при разрывах)
+        final_ordered_verts = []
+        for i in range(len(dedup_verts)):
+            v0_idx = dedup_verts[i]
+            v1_idx = dedup_verts[(i + 1) % len(dedup_verts)]
+            final_ordered_verts.append(v0_idx)
+
             mv0 = bm.verts[v0_idx]
             mv1 = bm.verts[v1_idx]
-            
-            shared_edges = set(mv0.link_edges).intersection(mv1.link_edges)
-            if shared_edges:
-                m_edge = list(shared_edges)[0]
+            path_edges, mid_verts = find_shortest_edge_path(mv0, mv1)
+            for m_edge in path_edges:
                 m_edge[cut_layer] = 1
+            final_ordered_verts.extend(mid_verts)
 
         if is_edit_mode:
             bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
@@ -176,7 +205,7 @@ class BIOMASS_OT_symmetrize_boundary(bpy.types.Operator):
 
         new_b = settings.boundaries.add()
         new_b.name = f"{active_b.name} (Sym)"
-        new_b.edge_indices = ",".join(str(v) for v in mirrored_ordered_verts)
+        new_b.edge_indices = ",".join(str(v) for v in final_ordered_verts)
 
         from_idx = len(settings.boundaries) - 1
         to_idx = idx + 1
@@ -420,12 +449,17 @@ class BIOMASS_OT_remove_segment_item(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         obj = context.active_object
-        return obj and len(obj.biomass_settings.segments) > 0
+        if not obj or obj.type != 'MESH':
+            return False
+        s = obj.biomass_settings
+        return 0 <= s.active_segment_index < len(s.segments)
 
     def execute(self, context):
         obj = context.active_object
         settings = obj.biomass_settings
         idx = settings.active_segment_index
+        if not (0 <= idx < len(settings.segments)):
+            return {'CANCELLED'}
         
         removed_seg = settings.segments[idx]
         removed_id = removed_seg.id
@@ -436,8 +470,10 @@ class BIOMASS_OT_remove_segment_item(bpy.types.Operator):
                     item.value = -1
 
         settings.segments.remove(idx)
-        if idx >= len(settings.segments):
-            settings.active_segment_index = max(0, len(settings.segments) - 1)
+        if len(settings.segments) == 0:
+            settings.active_segment_index = -1
+        elif idx >= len(settings.segments):
+            settings.active_segment_index = len(settings.segments) - 1
         tag_all_viewports_redraw()
         self.report({'INFO'}, "Segment deleted.")
         return {'FINISHED'}
@@ -459,6 +495,7 @@ class BIOMASS_OT_clear_all_segments(bpy.types.Operator):
         settings = obj.biomass_settings
         
         settings.segments.clear()
+        settings.active_segment_index = -1
         seg_attr = mesh.attributes.get(ATTR_SEGMENT_ID)
         if seg_attr:
             for item in seg_attr.data:

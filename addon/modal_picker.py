@@ -3,8 +3,8 @@ import bmesh
 from bpy_extras import view3d_utils
 from mathutils import Vector, geometry
 from collections import deque
-from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw
-from .draw_overlay import _axis_guide
+from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, sync_curves_with_apply_transform
+from .draw_overlay import _axis_guide, _insert_preview
 
 class BIOMASS_OT_pick_segment(bpy.types.Operator):
     bl_idname = "biomass.pick_segment"
@@ -23,28 +23,73 @@ class BIOMASS_OT_pick_segment(bpy.types.Operator):
             context.window.cursor_modal_restore()
         except Exception:
             pass
-        try:
-            context.area.header_text_set(None)
-        except Exception:
-            pass
+        for area in context.screen.areas:
+            if area.type == 'VIEW_3D':
+                try:
+                    area.header_text_set(None)
+                except Exception:
+                    pass
+
+    def get_view3d_window_at(self, context, mx, my):
+        for area in context.screen.areas:
+            if area.type == 'VIEW_3D':
+                for r in area.regions:
+                    if r.type != 'WINDOW':
+                        if r.x <= mx <= r.x + r.width and r.y <= my <= r.y + r.height:
+                            return None, None
+                for r in area.regions:
+                    if r.type == 'WINDOW':
+                        if r.x <= mx <= r.x + r.width and r.y <= my <= r.y + r.height:
+                            ui_right = r.x + r.width
+                            top_edge = r.y + r.height
+                            for reg in area.regions:
+                                if reg.type == 'UI' and reg.width > 1 and reg.x > r.x + r.width * 0.5:
+                                    ui_right = min(ui_right, reg.x)
+                                elif reg.type in {'HEADER', 'TOOL_HEADER'} and reg.height > 1 and reg.y > r.y + r.height * 0.5:
+                                    top_edge = min(top_edge, reg.y)
+
+                            ui_scale = context.preferences.system.ui_scale
+                            gizmo_w = 135 * ui_scale
+                            gizmo_h = 250 * ui_scale
+                            if (ui_right - gizmo_w <= mx <= ui_right) and (top_edge - gizmo_h <= my <= top_edge):
+                                return None, None
+
+                            return area, r
+        return None, None
 
     def modal(self, context, event):
-        context.area.tag_redraw()
-
-        if event.type in {'RIGHTMOUSE', 'ESC'}:
+        if event.type in {'RIGHTMOUSE', 'ESC'} and event.value == 'PRESS':
             self.cleanup_ui(context)
             self.report({'INFO'}, "Segment picker exited.")
             return {'FINISHED'}
 
-        # Пропускаем навигацию (вращение, панорамирование и зум колесиком мыши)
-        if event.type in {'MIDDLEMOUSE', 'WHEELUPMOUSE', 'WHEELDOWNMOUSE'}:
+        # Пропускаем навигацию (вращение, панорамирование, зум и Numpad)
+        if event.type in {
+            'MIDDLEMOUSE', 'WHEELUPMOUSE', 'WHEELDOWNMOUSE',
+            'TRACKPADPAN', 'TRACKPADZOOM',
+            'NUMPAD_1', 'NUMPAD_2', 'NUMPAD_3', 'NUMPAD_4', 'NUMPAD_5',
+            'NUMPAD_6', 'NUMPAD_7', 'NUMPAD_8', 'NUMPAD_9', 'NUMPAD_0',
+            'NUMPAD_PERIOD', 'NUMPAD_PLUS', 'NUMPAD_MINUS', 'ACCENT_GRAVE', 'HOME'
+        }:
             return {'PASS_THROUGH'}
+
+        area, region = self.get_view3d_window_at(context, event.mouse_x, event.mouse_y)
+        if not area or not region:
+            try:
+                context.window.cursor_modal_restore()
+            except Exception:
+                pass
+            return {'PASS_THROUGH'}
+
+        try:
+            context.window.cursor_modal_set('EYEDROPPER')
+        except Exception:
+            pass
 
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
             try:
-                coord = (event.mouse_region_x, event.mouse_region_y)
-                region = context.region
-                rv3d = context.region_data
+                coord = (event.mouse_x - region.x, event.mouse_y - region.y)
+                rv3d = area.spaces.active.region_3d
 
                 view_vector = view3d_utils.region_2d_to_vector_3d(region, rv3d, coord)
                 ray_origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, coord)
@@ -63,9 +108,13 @@ class BIOMASS_OT_pick_segment(bpy.types.Operator):
                 if hit and face_idx >= 0:
                     self.process_face_selection(context, obj, face_idx)
                     tag_all_viewports_redraw()
-                    # Пипетка НЕ завершается, а продолжает работать для следующих кликов!
                 else:
-                    self.report({'WARNING'}, "Missed! Click directly on the mesh.")
+                    # Кликнули мимо модели -> сбрасываем активный сегмент и выходим
+                    obj.biomass_settings.active_segment_index = -1
+                    self.cleanup_ui(context)
+                    tag_all_viewports_redraw()
+                    self.report({'INFO'}, "Segment picker exited.")
+                    return {'FINISHED'}
             except Exception as e:
                 self.report({'ERROR'}, f"Error: {e}")
 
@@ -171,6 +220,9 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
     def cleanup_ui(self, context, obj=None):
         BIOMASS_OT_draw_curve._is_running = False
         _axis_guide["active"] = False
+        _insert_preview["active"] = False
+        if obj and hasattr(obj, "biomass_settings"):
+            self.restore_snap_after_axis(obj.biomass_settings)
         try:
             context.window.cursor_modal_restore()
         except Exception:
@@ -192,6 +244,29 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
             return 'SURFACE'
         return 'FREE'
 
+    def set_snap_mode(self, settings, mode_name):
+        settings.snap_center = False
+        settings.snap_volume = False
+        settings.snap_surface = False
+        if mode_name == 'CENTER':
+            settings.snap_center = True
+        elif mode_name == 'VOLUME':
+            settings.snap_volume = True
+        elif mode_name == 'SURFACE':
+            settings.snap_surface = True
+
+    def suspend_snap_for_axis(self, settings):
+        if getattr(self, "saved_snap_mode", None) is None:
+            self.saved_snap_mode = self.get_snap_mode(settings)
+            if self.saved_snap_mode != 'FREE':
+                self.set_snap_mode(settings, 'FREE')
+
+    def restore_snap_after_axis(self, settings):
+        saved = getattr(self, "saved_snap_mode", None)
+        if saved is not None:
+            self.set_snap_mode(settings, saved)
+            self.saved_snap_mode = None
+
     def update_header(self, context, settings):
         if self.is_grabbing:
             if self.axis_lock:
@@ -202,7 +277,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
             msg = f"Move Point {axis_info}: X/Y/Z axis | LMB/Enter confirm | RMB/ESC cancel"
         else:
             mode_label = self.get_snap_mode(settings).capitalize()
-            msg = f"Draw Curve [{mode_label}]: RMB add | LMB select | G move | X del | Ctrl+Z undo | S snap | Tab/ESC finish"
+            msg = f"Draw Curve [{mode_label}]: RMB add | Shift+RMB insert | LMB select | G move | X del | Ctrl+Z undo | S snap | Tab/ESC"
 
         for area in context.screen.areas:
             if area.type == 'VIEW_3D':
@@ -329,14 +404,63 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
             return obj.matrix_world.inverted() @ closest_on_axis
         return None
 
-    def calc_point_loc(self, obj, region, rv3d, coord, snap_mode, active_curve=None, orig_pt_co=None):
+    def find_closest_curve_segment(self, obj, region, rv3d, coord, active_curve):
+        if len(active_curve.points) < 2:
+            return None
+        matrix = obj.matrix_world
+        cursor_2d = Vector(coord)
+        pts_2d = [view3d_utils.location_3d_to_region_2d(region, rv3d, matrix @ Vector(pt.co)) for pt in active_curve.points]
+
+        best_idx = None
+        best_t = 0.5
+        best_dist = float('inf')
+
+        for i in range(len(pts_2d) - 1):
+            p0, p1 = pts_2d[i], pts_2d[i + 1]
+            if p0 is None or p1 is None:
+                continue
+            if (p1 - p0).length_squared < 1e-6:
+                dist = (p0 - cursor_2d).length
+                t_clamped = 0.5
+            else:
+                _, t = geometry.intersect_point_line(cursor_2d, p0, p1)
+                t_clamped = max(0.0, min(1.0, t))
+                closest_2d = p0.lerp(p1, t_clamped)
+                dist = (closest_2d - cursor_2d).length
+
+            if dist < best_dist:
+                best_dist = dist
+                best_idx = i
+                best_t = t_clamped
+
+        if best_idx is not None:
+            return best_idx, best_t
+        return None
+
+    def update_insert_preview(self, context, obj, active_curve, event):
+        if not self.is_grabbing and event.shift and len(active_curve.points) >= 2:
+            area, region = self.get_view3d_window_at(context, event.mouse_x, event.mouse_y)
+            if area and region:
+                coord = (event.mouse_x - region.x, event.mouse_y - region.y)
+                rv3d = area.spaces.active.region_3d
+                res = self.find_closest_curve_segment(obj, region, rv3d, coord, active_curve)
+                if res is not None:
+                    seg_idx, _ = res
+                    matrix = obj.matrix_world
+                    _insert_preview["active"] = True
+                    _insert_preview["p0"] = matrix @ Vector(active_curve.points[seg_idx].co)
+                    _insert_preview["p1"] = matrix @ Vector(active_curve.points[seg_idx + 1].co)
+                    return
+        _insert_preview["active"] = False
+
+    def calc_point_loc(self, obj, region, rv3d, coord, snap_mode, active_curve=None, orig_pt_co=None, depth_local_ref=None):
         if snap_mode == 'FREE':
             if orig_pt_co is not None:
                 depth_world = obj.matrix_world @ orig_pt_co
+            elif depth_local_ref is not None:
+                depth_world = obj.matrix_world @ depth_local_ref
             elif active_curve is not None and len(active_curve.points) > 0:
-                idx = active_curve.active_point_index
-                ref_pt = active_curve.points[idx] if (0 <= idx < len(active_curve.points)) else active_curve.points[-1]
-                depth_world = obj.matrix_world @ Vector(ref_pt.co)
+                depth_world = obj.matrix_world @ Vector(active_curve.points[-1].co)
             else:
                 depth_world = obj.matrix_world.translation
 
@@ -391,20 +515,13 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                 if hit2:
                     return (loc1 + loc2) * 0.5
                 return loc1
-
-            if orig_pt_co is not None:
-                depth_world = obj.matrix_world @ orig_pt_co
-                world_pos = view3d_utils.region_2d_to_location_3d(region, rv3d, coord, depth_world)
-                return matrix_inv @ world_pos
             return None
 
         else:  # 'SURFACE'
             hit, loc, norm, f_idx = obj.ray_cast(ray_orig_loc, ray_dir_loc, distance=10000.0)
             if hit:
                 return loc
-            depth_world = (obj.matrix_world @ orig_pt_co) if orig_pt_co is not None else obj.matrix_world.translation
-            world_pos = view3d_utils.region_2d_to_location_3d(region, rv3d, coord, depth_world)
-            return matrix_inv @ world_pos
+            return None
 
     def modal(self, context, event):
         obj = bpy.data.objects.get(self.target_obj_name)
@@ -446,6 +563,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                     self.is_mmb_selecting = False
                     if not self.mmb_moved and self.axis_lock is not None:
                         self.axis_lock = None
+                        self.restore_snap_after_axis(settings)
                         self.update_axis_guide(obj)
                         self.update_header(context, settings)
                         tag_all_viewports_redraw()
@@ -456,11 +574,14 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                     if self.axis_lock != event.type:
                         self.axis_lock = event.type
                         self.axis_space = 'GLOBAL'
+                        self.suspend_snap_for_axis(settings)
                     elif self.axis_space == 'GLOBAL':
                         self.axis_space = 'LOCAL'
+                        self.suspend_snap_for_axis(settings)
                     else:
                         self.axis_lock = None
                         self.axis_space = 'GLOBAL'
+                        self.restore_snap_after_axis(settings)
 
                     self.update_axis_guide(obj)
                     self.update_header(context, settings)
@@ -499,6 +620,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                                 )
                                 if best_ax and best_ax != self.axis_lock:
                                     self.axis_lock = best_ax
+                                    self.suspend_snap_for_axis(settings)
                                     self.update_axis_guide(obj)
                                     self.update_header(context, settings)
 
@@ -527,6 +649,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                     self.is_mmb_selecting = False
                     self.axis_lock = None
                     self.axis_space = 'GLOBAL'
+                    self.restore_snap_after_axis(settings)
                     self.update_axis_guide(obj)
                     self.update_header(context, settings)
                     tag_all_viewports_redraw()
@@ -538,6 +661,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                     self.is_mmb_selecting = False
                     self.axis_lock = None
                     self.axis_space = 'GLOBAL'
+                    self.restore_snap_after_axis(settings)
                     self.update_axis_guide(obj)
                     self.update_header(context, settings)
                     tag_all_viewports_redraw()
@@ -603,11 +727,13 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
             pt_idx = active_curve.active_point_index
             if 0 <= pt_idx < len(active_curve.points):
                 self.is_grabbing = True
+                _insert_preview["active"] = False
                 self.is_mmb_selecting = False
                 self.mmb_moved = False
                 self.mmb_start_2d = None
                 self.axis_lock = None
                 self.axis_space = 'GLOBAL'
+                self.saved_snap_mode = None
                 self.grab_orig_co = Vector(active_curve.points[pt_idx].co)
                 self.grab_orig_snapshot = self.take_snapshot(settings.active_curve_index, active_curve)
                 self.update_axis_guide(obj)
@@ -636,6 +762,9 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
 
         area, region = self.get_view3d_window_at(context, event.mouse_x, event.mouse_y)
         if not area or not region:
+            if _insert_preview["active"]:
+                _insert_preview["active"] = False
+                tag_all_viewports_redraw()
             try:
                 context.window.cursor_modal_restore()
             except Exception:
@@ -647,11 +776,50 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
         except Exception:
             pass
 
+        # Обновление предпросмотра вставки при зажатом Shift
+        if event.shift or event.type in {'LEFT_SHIFT', 'RIGHT_SHIFT'}:
+            self.update_insert_preview(context, obj, active_curve, event)
+            tag_all_viewports_redraw()
+        elif _insert_preview["active"]:
+            _insert_preview["active"] = False
+            tag_all_viewports_redraw()
+
         coord = (event.mouse_x - region.x, event.mouse_y - region.y)
         rv3d = area.spaces.active.region_3d
 
-        # ПКМ: Добавить новую точку
+        # ПКМ: Добавить новую точку (или вставить между двумя узлами при Shift+ПКМ)
         if event.type == 'RIGHTMOUSE' and event.value == 'PRESS':
+            if event.shift and len(active_curve.points) >= 2:
+                res = self.find_closest_curve_segment(obj, region, rv3d, coord, active_curve)
+                if res is not None:
+                    seg_idx, seg_t = res
+                    p0_co = Vector(active_curve.points[seg_idx].co)
+                    p1_co = Vector(active_curve.points[seg_idx + 1].co)
+                    depth_ref = p0_co.lerp(p1_co, seg_t)
+                    hit_loc = self.calc_point_loc(
+                        obj, region, rv3d, coord, self.get_snap_mode(settings),
+                        active_curve=active_curve, depth_local_ref=depth_ref
+                    )
+                    if hit_loc is not None:
+                        self.undo_stack.append(self.take_snapshot(settings.active_curve_index, active_curve))
+                        if len(self.undo_stack) > 100:
+                            self.undo_stack.pop(0)
+                        self.redo_stack.clear()
+
+                        insert_idx = seg_idx + 1
+                        new_pt = active_curve.points.add()
+                        new_pt.co = hit_loc
+                        last_idx = len(active_curve.points) - 1
+                        if insert_idx < last_idx:
+                            active_curve.points.move(last_idx, insert_idx)
+                        active_curve.active_point_index = insert_idx
+                        self.update_insert_preview(context, obj, active_curve, event)
+                        tag_all_viewports_redraw()
+                    else:
+                        mode_name = self.get_snap_mode(settings).capitalize()
+                        self.report({'WARNING'}, f"Click directly on the mesh ({mode_name} mode)!")
+                    return {'RUNNING_MODAL'}
+
             hit_loc = self.calc_point_loc(
                 obj, region, rv3d, coord, self.get_snap_mode(settings), active_curve=active_curve
             )
@@ -666,7 +834,8 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                 active_curve.active_point_index = len(active_curve.points) - 1
                 tag_all_viewports_redraw()
             else:
-                self.report({'WARNING'}, "Click directly on the mesh (Volume mode)!")
+                mode_name = self.get_snap_mode(settings).capitalize()
+                self.report({'WARNING'}, f"Click directly on the mesh ({mode_name} mode)!")
             return {'RUNNING_MODAL'}
 
         # ЛКМ: Выделить точку (без перетаскивания)
@@ -721,6 +890,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
         self.mmb_start_2d = None
         self.axis_lock = None
         self.axis_space = 'GLOBAL'
+        self.saved_snap_mode = None
         self.grab_orig_co = None
         self.grab_orig_snapshot = None
         self.undo_stack = []
@@ -735,6 +905,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
         if settings.active_curve_index >= len(settings.curves):
             settings.active_curve_index = max(0, len(settings.curves) - 1)
 
+        sync_curves_with_apply_transform(obj)
         BIOMASS_OT_draw_curve._is_running = True
         context.window.cursor_modal_set('CROSS')
         self.update_header(context, settings)

@@ -12,6 +12,7 @@ _draw_handler = None
 _draw_pixel_handler = None
 _highlight_cache = {}
 _axis_guide = {"active": False, "origin": None, "dir": None, "axis": 'X'}
+_insert_preview = {"active": False, "p0": None, "p1": None}
 
 def triangulate_3d_loop(world_coords):
     n = len(world_coords)
@@ -189,6 +190,22 @@ def draw_viewport_overlays():
 
                 batch_curve = batch_for_shader(poly_shader, 'LINE_STRIP', {"pos": curve_world})
                 batch_curve.draw(poly_shader)
+
+        # Подсветка отрезка для вставки нового узла (при зажатом Shift)
+        if _insert_preview.get("active") and _insert_preview.get("p0") is not None and _insert_preview.get("p1") is not None:
+            gpu.state.blend_set('ALPHA')
+            gpu.state.depth_test_set('NONE')
+            gpu.state.depth_mask_set(False)
+
+            poly_shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+            region = context.region
+            poly_shader.bind()
+            poly_shader.uniform_float("viewportSize", (region.width, region.height))
+            poly_shader.uniform_float("lineWidth", 5.0)
+            poly_shader.uniform_float("color", (0.2, 0.85, 1.0, 0.95))
+
+            batch_ins = batch_for_shader(poly_shader, 'LINES', {"pos": [_insert_preview["p0"], _insert_preview["p1"]]})
+            batch_ins.draw(poly_shader)
 
         # Отрисовка оси (X/Y/Z) в стиле Blender по цветам текущей темы
         if _axis_guide.get("active") and _axis_guide.get("origin") is not None and _axis_guide.get("dir") is not None:

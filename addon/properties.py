@@ -1,6 +1,17 @@
 import bpy
 from .utils import tag_all_viewports_redraw
 
+def on_active_segment_index_update(self, context):
+    if self.active_segment_index >= 0:
+        obj = self.id_data
+        if obj and context and context.mode == 'OBJECT':
+            try:
+                if not obj.select_get():
+                    obj.select_set(True)
+            except Exception:
+                pass
+    tag_all_viewports_redraw()
+
 _updating_snap_flags = False
 
 def _on_snap_center_update(self, context):
@@ -83,8 +94,8 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
     segments: bpy.props.CollectionProperty(type=BiomassSegmentItem)
     active_segment_index: bpy.props.IntProperty(
         name="Active Segment Index",
-        default=0,
-        update=tag_all_viewports_redraw
+        default=-1,
+        update=on_active_segment_index_update
     )
     
     boundaries: bpy.props.CollectionProperty(type=BiomassBoundaryItem)
@@ -120,6 +131,7 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
     )
     spine_length: bpy.props.FloatProperty(name="Spine Length (m)", precision=4, default=0.0)
     average_density: bpy.props.FloatProperty(name="Average Density (kg/m³)", precision=1, default=0.0)
+    curve_sync_data: bpy.props.StringProperty(name="Curve Sync Data", default="")
 
     show_overlays: bpy.props.BoolProperty(
         name="Show Overlays",
