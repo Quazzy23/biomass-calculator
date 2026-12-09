@@ -51,9 +51,28 @@ def triangulate_3d_loop(world_coords):
         tris.extend([world_coords[i0], world_coords[i2], world_coords[i1]])
     return tris
 
-def get_eval_ground_z(obj, eval_obj, eval_mesh):
+def get_eval_ground_z(obj, eval_obj, eval_mesh, bm_edit=None):
     global _ground_z_cache
     matrix = eval_obj.matrix_world
+    m_z_row = (matrix[2][0], matrix[2][1], matrix[2][2], matrix[2][3])
+
+    if bm_edit is not None:
+        n_verts = len(bm_edit.verts)
+        if n_verts == 0:
+            return matrix.translation.z
+        v_sample = (
+            tuple(bm_edit.verts[0].co),
+            tuple(bm_edit.verts[n_verts // 2].co),
+            tuple(bm_edit.verts[-1].co)
+        )
+        cache_key = (obj.name, n_verts, v_sample, m_z_row, True)
+        if cache_key in _ground_z_cache:
+            return _ground_z_cache[cache_key]
+        gz = min((matrix @ v.co).z for v in bm_edit.verts)
+        _ground_z_cache.clear()
+        _ground_z_cache[cache_key] = gz
+        return gz
+
     n_verts = len(eval_mesh.vertices)
     if n_verts == 0:
         return matrix.translation.z
@@ -63,8 +82,7 @@ def get_eval_ground_z(obj, eval_obj, eval_mesh):
         tuple(eval_mesh.vertices[n_verts // 2].co),
         tuple(eval_mesh.vertices[-1].co)
     )
-    m_z_row = (matrix[2][0], matrix[2][1], matrix[2][2], matrix[2][3])
-    cache_key = (obj.name, n_verts, v_sample, m_z_row)
+    cache_key = (obj.name, n_verts, v_sample, m_z_row, False)
     if cache_key in _ground_z_cache:
         return _ground_z_cache[cache_key]
 
@@ -82,9 +100,51 @@ def get_eval_ground_z(obj, eval_obj, eval_mesh):
     _ground_z_cache[cache_key] = gz
     return gz
 
-def get_highlight_batch(obj, eval_obj, eval_mesh, active_seg, shader):
+def get_highlight_batch(obj, eval_obj, eval_mesh, active_seg, shader, bm_edit=None):
     global _highlight_cache
     matrix = eval_obj.matrix_world
+
+    bb = eval_obj.bound_box
+    bbox_diag = Vector(bb[6]) - Vector(bb[0])
+    offset_dist = max(bbox_diag.length * 0.0008, 0.0001)
+
+    if bm_edit is not None:
+        n_verts = len(bm_edit.verts)
+        v_sample = ()
+        if n_verts > 0:
+            v_sample = (
+                tuple(bm_edit.verts[0].co),
+                tuple(bm_edit.verts[n_verts // 2].co),
+                tuple(bm_edit.verts[-1].co)
+            )
+        cache_key = (obj.name, active_seg.id, len(bm_edit.faces), v_sample, True)
+        if cache_key in _highlight_cache:
+            return _highlight_cache[cache_key]
+
+        seg_layer = bm_edit.faces.layers.int.get(ATTR_SEGMENT_ID)
+        if not seg_layer:
+            return None
+
+        highlight_tris = []
+        for face in bm_edit.faces:
+            if face[seg_layer] == active_seg.id:
+                normal = (matrix.to_3x3() @ face.normal).normalized()
+                pts = [matrix @ v.co + normal * offset_dist for v in face.verts]
+
+                if len(pts) == 3:
+                    highlight_tris.extend([pts[0], pts[1], pts[2], pts[0], pts[2], pts[1]])
+                elif len(pts) == 4:
+                    highlight_tris.extend([pts[0], pts[1], pts[2], pts[0], pts[2], pts[1]])
+                    highlight_tris.extend([pts[0], pts[2], pts[3], pts[0], pts[3], pts[2]])
+                else:
+                    highlight_tris.extend(triangulate_3d_loop(pts))
+
+        if not highlight_tris:
+            return None
+
+        batch = batch_for_shader(shader, 'TRIS', {"pos": highlight_tris})
+        _highlight_cache[cache_key] = batch
+        return batch
 
     n_verts = len(eval_mesh.vertices)
     v_sample = ()
@@ -95,17 +155,13 @@ def get_highlight_batch(obj, eval_obj, eval_mesh, active_seg, shader):
             tuple(eval_mesh.vertices[-1].co)
         )
 
-    cache_key = (obj.name, active_seg.id, len(eval_mesh.polygons), v_sample)
+    cache_key = (obj.name, active_seg.id, len(eval_mesh.polygons), v_sample, False)
     if cache_key in _highlight_cache:
         return _highlight_cache[cache_key]
 
     seg_attr = eval_mesh.attributes.get(ATTR_SEGMENT_ID)
     if not seg_attr:
         return None
-
-    bb = eval_obj.bound_box
-    bbox_diag = Vector(bb[6]) - Vector(bb[0])
-    offset_dist = max(bbox_diag.length * 0.0008, 0.0001)
 
     highlight_tris = []
     for p_idx, poly in enumerate(eval_mesh.polygons):
@@ -141,10 +197,17 @@ def draw_viewport_overlays():
     try:
         shader = gpu.shader.from_builtin('UNIFORM_COLOR')
 
+        is_edit_mode = (context.mode == 'EDIT_MESH' and context.active_object == obj)
         depsgraph = context.evaluated_depsgraph_get()
         eval_obj = obj.evaluated_get(depsgraph)
         eval_mesh = eval_obj.data
         matrix = eval_obj.matrix_world
+
+        bm_edit = None
+        if is_edit_mode:
+            bm_edit = bmesh.from_edit_mesh(obj.data)
+            bm_edit.verts.ensure_lookup_table()
+            bm_edit.faces.ensure_lookup_table()
 
         # Прямая отрисовка границ на основе сохраненных в объекте вершинных циклов
         if settings.show_membranes and len(settings.boundaries) > 0:
@@ -161,7 +224,12 @@ def draw_viewport_overlays():
                 if len(vert_indices) < 3:
                     continue
                     
-                coords = [matrix @ mesh.vertices[v].co for v in vert_indices if v < len(mesh.vertices)]
+                if bm_edit is not None:
+                    n_verts = len(bm_edit.verts)
+                    coords = [matrix @ bm_edit.verts[v].co for v in vert_indices if v < n_verts]
+                else:
+                    n_verts = len(mesh.vertices)
+                    coords = [matrix @ mesh.vertices[v].co for v in vert_indices if v < n_verts]
                 if len(coords) < 3:
                     continue
 
@@ -197,7 +265,7 @@ def draw_viewport_overlays():
             0 <= settings.active_segment_index < len(settings.segments)):
 
             active_seg = settings.segments[settings.active_segment_index]
-            batch_high = get_highlight_batch(obj, eval_obj, eval_mesh, active_seg, shader)
+            batch_high = get_highlight_batch(obj, eval_obj, eval_mesh, active_seg, shader, bm_edit=bm_edit)
 
             if batch_high:
                 gpu.state.blend_set('ALPHA')
@@ -254,7 +322,7 @@ def draw_viewport_overlays():
         # Отрисовка вертикальной линии проекции Центра Масс (Drop Line) на землю
         if settings.show_center_of_mass and settings.has_center_of_mass:
             com = matrix @ Vector(settings.center_of_mass)
-            ground_z = get_eval_ground_z(obj, eval_obj, eval_mesh)
+            ground_z = get_eval_ground_z(obj, eval_obj, eval_mesh, bm_edit=bm_edit)
             ground_pt = Vector((com.x, com.y, ground_z))
 
             gpu.state.blend_set('ALPHA')
