@@ -55,6 +55,7 @@ def _on_snap_surface_update(self, context):
 
 class BiomassCurvePoint(bpy.types.PropertyGroup):
     co: bpy.props.FloatVectorProperty(name="Coordinates", size=3, default=(0.0, 0.0, 0.0))
+    bind_data: bpy.props.StringProperty(name="Bind Data", default="")
 
 class BiomassCurveItem(bpy.types.PropertyGroup):
     name: bpy.props.StringProperty(name="Name", default="Curve")
@@ -153,6 +154,15 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
         default=True,
         update=tag_all_viewports_redraw
     )
+    show_center_of_mass: bpy.props.BoolProperty(
+        name="Center of Mass",
+        default=True,
+        update=tag_all_viewports_redraw
+    )
+
+    center_of_mass: bpy.props.FloatVectorProperty(name="Center of Mass", size=3, default=(0.0, 0.0, 0.0))
+    has_center_of_mass: bpy.props.BoolProperty(default=False)
+    com_ground_z: bpy.props.FloatProperty(default=0.0)
 
     total_volume: bpy.props.FloatProperty(name="Total Volume", precision=6, default=0.0)
     total_mass: bpy.props.FloatProperty(name="Total Mass", precision=4, default=0.0)

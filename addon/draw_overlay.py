@@ -6,11 +6,12 @@ import mathutils
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
-from .utils import ATTR_SEGMENT_ID
+from .utils import ATTR_SEGMENT_ID, get_point_deformed_co
 
 _draw_handler = None
 _draw_pixel_handler = None
 _highlight_cache = {}
+_ground_z_cache = {}
 _axis_guide = {"active": False, "origin": None, "dir": None, "axis": 'X'}
 _insert_preview = {"active": False, "p0": None, "p1": None}
 
@@ -50,28 +51,67 @@ def triangulate_3d_loop(world_coords):
         tris.extend([world_coords[i0], world_coords[i2], world_coords[i1]])
     return tris
 
-def get_highlight_batch(obj, active_seg, shader):
+def get_eval_ground_z(obj, eval_obj, eval_mesh):
+    global _ground_z_cache
+    matrix = eval_obj.matrix_world
+    n_verts = len(eval_mesh.vertices)
+    if n_verts == 0:
+        return matrix.translation.z
+
+    v_sample = (
+        tuple(eval_mesh.vertices[0].co),
+        tuple(eval_mesh.vertices[n_verts // 2].co),
+        tuple(eval_mesh.vertices[-1].co)
+    )
+    m_z_row = (matrix[2][0], matrix[2][1], matrix[2][2], matrix[2][3])
+    cache_key = (obj.name, n_verts, v_sample, m_z_row)
+    if cache_key in _ground_z_cache:
+        return _ground_z_cache[cache_key]
+
+    try:
+        import numpy as np
+        coords = np.empty(n_verts * 3, dtype=np.float32)
+        eval_mesh.vertices.foreach_get("co", coords)
+        coords = coords.reshape((n_verts, 3))
+        z_vec = np.array([m_z_row[0], m_z_row[1], m_z_row[2]], dtype=np.float32)
+        gz = float((coords @ z_vec).min()) + m_z_row[3]
+    except Exception:
+        gz = min((matrix @ v.co).z for v in eval_mesh.vertices)
+
+    _ground_z_cache.clear()
+    _ground_z_cache[cache_key] = gz
+    return gz
+
+def get_highlight_batch(obj, eval_obj, eval_mesh, active_seg, shader):
     global _highlight_cache
-    mesh = obj.data
-    
-    cache_key = (obj.name, active_seg.id, len(mesh.polygons), id(mesh))
+    matrix = eval_obj.matrix_world
+
+    n_verts = len(eval_mesh.vertices)
+    v_sample = ()
+    if n_verts > 0:
+        v_sample = (
+            tuple(eval_mesh.vertices[0].co),
+            tuple(eval_mesh.vertices[n_verts // 2].co),
+            tuple(eval_mesh.vertices[-1].co)
+        )
+
+    cache_key = (obj.name, active_seg.id, len(eval_mesh.polygons), v_sample)
     if cache_key in _highlight_cache:
         return _highlight_cache[cache_key]
 
-    matrix = obj.matrix_world
-    seg_attr = mesh.attributes.get(ATTR_SEGMENT_ID)
+    seg_attr = eval_mesh.attributes.get(ATTR_SEGMENT_ID)
     if not seg_attr:
         return None
 
-    bb = obj.bound_box
+    bb = eval_obj.bound_box
     bbox_diag = Vector(bb[6]) - Vector(bb[0])
     offset_dist = max(bbox_diag.length * 0.0008, 0.0001)
 
     highlight_tris = []
-    for p_idx, poly in enumerate(mesh.polygons):
+    for p_idx, poly in enumerate(eval_mesh.polygons):
         if seg_attr.data[p_idx].value == active_seg.id:
             normal = (matrix.to_3x3() @ poly.normal).normalized()
-            pts = [matrix @ mesh.vertices[v].co + normal * offset_dist for v in poly.vertices]
+            pts = [matrix @ eval_mesh.vertices[v].co + normal * offset_dist for v in poly.vertices]
             
             if len(pts) == 3:
                 highlight_tris.extend([pts[0], pts[1], pts[2], pts[0], pts[2], pts[1]])
@@ -101,10 +141,14 @@ def draw_viewport_overlays():
     try:
         shader = gpu.shader.from_builtin('UNIFORM_COLOR')
 
+        depsgraph = context.evaluated_depsgraph_get()
+        eval_obj = obj.evaluated_get(depsgraph)
+        eval_mesh = eval_obj.data
+        matrix = eval_obj.matrix_world
+
         # Прямая отрисовка границ на основе сохраненных в объекте вершинных циклов
         if settings.show_membranes and len(settings.boundaries) > 0:
-            matrix = obj.matrix_world
-            mesh = obj.data
+            mesh = eval_mesh
             
             for b_idx, b_item in enumerate(settings.boundaries):
                 if not b_item.edge_indices:
@@ -153,7 +197,7 @@ def draw_viewport_overlays():
             0 <= settings.active_segment_index < len(settings.segments)):
 
             active_seg = settings.segments[settings.active_segment_index]
-            batch_high = get_highlight_batch(obj, active_seg, shader)
+            batch_high = get_highlight_batch(obj, eval_obj, eval_mesh, active_seg, shader)
 
             if batch_high:
                 gpu.state.blend_set('ALPHA')
@@ -178,15 +222,15 @@ def draw_viewport_overlays():
                 if len(curve.points) < 2:
                     continue
                 is_active = (c_idx == settings.active_curve_index)
-                alpha_line = 0.9 if is_active else 0.25
-                width_line = 3.5 if is_active else 2.0
+                alpha_line = 0.65 if is_active else 0.2
+                width_line = 2.2 if is_active else 1.2
 
-                curve_world = [matrix @ Vector(pt.co) for pt in curve.points]
+                curve_world = [matrix @ get_point_deformed_co(obj, eval_mesh, pt) for pt in curve.points]
 
                 poly_shader.bind()
                 poly_shader.uniform_float("viewportSize", (region.width, region.height))
                 poly_shader.uniform_float("lineWidth", width_line)
-                poly_shader.uniform_float("color", (1.0, 0.85, 0.0, alpha_line))
+                poly_shader.uniform_float("color", (1.0, 0.82, 0.15, alpha_line))
 
                 batch_curve = batch_for_shader(poly_shader, 'LINE_STRIP', {"pos": curve_world})
                 batch_curve.draw(poly_shader)
@@ -206,6 +250,50 @@ def draw_viewport_overlays():
 
             batch_ins = batch_for_shader(poly_shader, 'LINES', {"pos": [_insert_preview["p0"], _insert_preview["p1"]]})
             batch_ins.draw(poly_shader)
+
+        # Отрисовка вертикальной линии проекции Центра Масс (Drop Line) на землю
+        if settings.show_center_of_mass and settings.has_center_of_mass:
+            com = matrix @ Vector(settings.center_of_mass)
+            ground_z = get_eval_ground_z(obj, eval_obj, eval_mesh)
+            ground_pt = Vector((com.x, com.y, ground_z))
+
+            gpu.state.blend_set('ALPHA')
+            gpu.state.depth_test_set('NONE')
+            gpu.state.depth_mask_set(False)
+
+            poly_shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+            region = context.region
+            poly_shader.bind()
+            poly_shader.uniform_float("viewportSize", (region.width, region.height))
+            poly_shader.uniform_float("lineWidth", 1.5)
+            poly_shader.uniform_float("color", (0.15, 0.85, 1.0, 0.75))
+
+            batch_drop = batch_for_shader(poly_shader, 'LINES', {"pos": [com, ground_pt]})
+            batch_drop.draw(poly_shader)
+
+            # Напольное кольцо проекции с перекрестием
+            bb = eval_obj.bound_box
+            radius = max((Vector(bb[6]) - Vector(bb[0])).length * 0.02, 0.05)
+            ring_pts = []
+            segments_n = 32
+            for i in range(segments_n):
+                a0 = (2.0 * math.pi * i) / segments_n
+                a1 = (2.0 * math.pi * (i + 1)) / segments_n
+                ring_pts.append(Vector((ground_pt.x + radius * math.cos(a0), ground_pt.y + radius * math.sin(a0), ground_pt.z)))
+                ring_pts.append(Vector((ground_pt.x + radius * math.cos(a1), ground_pt.y + radius * math.sin(a1), ground_pt.z)))
+
+            # Маленькое перекрестие на полу
+            ring_pts.extend([
+                Vector((ground_pt.x - radius * 0.5, ground_pt.y, ground_pt.z)),
+                Vector((ground_pt.x + radius * 0.5, ground_pt.y, ground_pt.z)),
+                Vector((ground_pt.x, ground_pt.y - radius * 0.5, ground_pt.z)),
+                Vector((ground_pt.x, ground_pt.y + radius * 0.5, ground_pt.z)),
+            ])
+
+            poly_shader.uniform_float("lineWidth", 1.2)
+            poly_shader.uniform_float("color", (0.15, 0.85, 1.0, 0.85))
+            batch_ring = batch_for_shader(poly_shader, 'LINES', {"pos": ring_pts})
+            batch_ring.draw(poly_shader)
 
         # Отрисовка оси (X/Y/Z) в стиле Blender по цветам текущей темы
         if _axis_guide.get("active") and _axis_guide.get("origin") is not None and _axis_guide.get("dir") is not None:
@@ -256,15 +344,7 @@ def draw_spine_nodes_2d():
         return
 
     settings = getattr(obj, "biomass_settings", None)
-    if not settings or not settings.show_overlays or not settings.show_curves:
-        return
-    if len(settings.curves) == 0:
-        return
-    if not (0 <= settings.active_curve_index < len(settings.curves)):
-        return
-
-    active_curve = settings.curves[settings.active_curve_index]
-    if len(active_curve.points) == 0:
+    if not settings or not settings.show_overlays:
         return
 
     region = context.region
@@ -272,45 +352,101 @@ def draw_spine_nodes_2d():
     if not region or not rv3d:
         return
 
+    matrix = obj.matrix_world
+
+    # Отрисовка 2D-символа Центра Масс (CoM) в спокойном полупрозрачном стиле
+    if settings.show_center_of_mass and settings.has_center_of_mass:
+        try:
+            com_world = matrix @ Vector(settings.center_of_mass)
+            pt_2d = view3d_utils.location_3d_to_region_2d(region, rv3d, com_world)
+            if pt_2d is not None:
+                cx, cy = pt_2d.x, pt_2d.y
+                shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+
+                gpu.state.blend_set('ALPHA')
+
+                # 1. Мягкая полупрозрачная вуаль внутри (без черного цвета!)
+                fill_tris = create_circle_2d_tris(cx, cy, 8.0)
+                b_fill = batch_for_shader(shader, 'TRIS', {"pos": fill_tris})
+                shader.bind()
+                shader.uniform_float("color", (0.15, 0.85, 1.0, 0.2))
+                b_fill.draw(shader)
+
+                # 2. Тонкое спокойное кольцо
+                ring_lines = []
+                segs = 28
+                r_ring = 8.0
+                for s in range(segs):
+                    a0 = (2.0 * math.pi * s) / segs
+                    a1 = (2.0 * math.pi * (s + 1)) / segs
+                    ring_lines.append((cx + r_ring * math.cos(a0), cy + r_ring * math.sin(a0)))
+                    ring_lines.append((cx + r_ring * math.cos(a1), cy + r_ring * math.sin(a1)))
+
+                # 3. Деликатные метки осей
+                cross_lines = [
+                    (cx - 11.5, cy), (cx - 4.0, cy),
+                    (cx + 4.0, cy), (cx + 11.5, cy),
+                    (cx, cy - 11.5), (cx, cy - 4.0),
+                    (cx, cy + 4.0), (cx, cy + 11.5),
+                ]
+
+                b_lines = batch_for_shader(shader, 'LINES', {"pos": ring_lines + cross_lines})
+                shader.uniform_float("color", (0.15, 0.85, 1.0, 0.85))
+                b_lines.draw(shader)
+
+                # 4. Мягкая центральная точка в тон кольца
+                core_tris = create_circle_2d_tris(cx, cy, 2.2)
+                b_core = batch_for_shader(shader, 'TRIS', {"pos": core_tris})
+                shader.uniform_float("color", (0.6, 0.95, 1.0, 0.9))
+                b_core.draw(shader)
+
+        except Exception as e:
+            print(f"[BioMass CoM Draw Error]: {e}")
+        finally:
+            gpu.state.blend_set('NONE')
+
+    if not settings.show_curves or len(settings.curves) == 0:
+        return
+
+    active_curve = settings.curves[settings.active_curve_index] if (0 <= settings.active_curve_index < len(settings.curves)) else None
+    if not active_curve or len(active_curve.points) == 0:
+        return
+
     try:
         shader = gpu.shader.from_builtin('UNIFORM_COLOR')
-        matrix = obj.matrix_world
+
+        depsgraph = context.evaluated_depsgraph_get()
+        eval_obj = obj.evaluated_get(depsgraph)
+        eval_mesh = eval_obj.data
+        matrix = eval_obj.matrix_world
         active_idx = active_curve.active_point_index
 
-        outline_tris = []
         yellow_tris = []
         white_tris = []
 
         for i, pt in enumerate(active_curve.points):
-            world_co = matrix @ Vector(pt.co)
+            world_co = matrix @ get_point_deformed_co(obj, eval_mesh, pt)
             pt_2d = view3d_utils.location_3d_to_region_2d(region, rv3d, world_co)
             if pt_2d is None:
                 continue
 
-            outline_tris.extend(create_circle_2d_tris(pt_2d.x, pt_2d.y, 8.5))
             if i == active_idx:
-                white_tris.extend(create_circle_2d_tris(pt_2d.x, pt_2d.y, 6.5))
+                white_tris.extend(create_circle_2d_tris(pt_2d.x, pt_2d.y, 5.0))
             else:
-                yellow_tris.extend(create_circle_2d_tris(pt_2d.x, pt_2d.y, 6.5))
+                yellow_tris.extend(create_circle_2d_tris(pt_2d.x, pt_2d.y, 4.2))
 
         gpu.state.blend_set('ALPHA')
-
-        if outline_tris:
-            batch_out = batch_for_shader(shader, 'TRIS', {"pos": outline_tris})
-            shader.bind()
-            shader.uniform_float("color", (0.0, 0.0, 0.0, 0.8))
-            batch_out.draw(shader)
 
         if yellow_tris:
             batch_yel = batch_for_shader(shader, 'TRIS', {"pos": yellow_tris})
             shader.bind()
-            shader.uniform_float("color", (1.0, 0.85, 0.0, 1.0))
+            shader.uniform_float("color", (1.0, 0.82, 0.18, 0.8))
             batch_yel.draw(shader)
 
         if white_tris:
             batch_wht = batch_for_shader(shader, 'TRIS', {"pos": white_tris})
             shader.bind()
-            shader.uniform_float("color", (1.0, 1.0, 1.0, 1.0))
+            shader.uniform_float("color", (1.0, 0.98, 0.92, 0.95))
             batch_wht.draw(shader)
 
     except Exception as e:

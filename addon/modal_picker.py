@@ -3,7 +3,7 @@ import bmesh
 from bpy_extras import view3d_utils
 from mathutils import Vector, geometry
 from collections import deque
-from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, sync_curves_with_apply_transform
+from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, sync_curves_with_apply_transform, bind_curve_point, enter_temp_rest_pose, restore_temp_rest_pose, _edit_rest_armatures
 from .draw_overlay import _axis_guide, _insert_preview
 
 class BIOMASS_OT_pick_segment(bpy.types.Operator):
@@ -19,6 +19,7 @@ class BIOMASS_OT_pick_segment(bpy.types.Operator):
         return context.active_object and context.active_object.type == 'MESH'
 
     def cleanup_ui(self, context):
+        restore_temp_rest_pose(getattr(self, "_rest_armatures", []))
         try:
             context.window.cursor_modal_restore()
         except Exception:
@@ -129,6 +130,10 @@ class BIOMASS_OT_pick_segment(bpy.types.Operator):
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
 
+        restore_temp_rest_pose(_edit_rest_armatures)
+        self._rest_armatures = []
+        enter_temp_rest_pose(obj, self._rest_armatures)
+
         self.target_obj_name = obj.name
         ensure_mesh_attributes(obj.data)
 
@@ -221,6 +226,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
         BIOMASS_OT_draw_curve._is_running = False
         _axis_guide["active"] = False
         _insert_preview["active"] = False
+        restore_temp_rest_pose(getattr(self, "_rest_armatures", []))
         if obj and hasattr(obj, "biomass_settings"):
             self.restore_snap_after_axis(obj.biomass_settings)
         try:
@@ -645,6 +651,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                             self.undo_stack.pop(0)
                         self.redo_stack.clear()
                         self.grab_orig_snapshot = None
+                    bind_curve_point(obj, target_pt)
                     self.is_grabbing = False
                     self.is_mmb_selecting = False
                     self.axis_lock = None
@@ -809,6 +816,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                         insert_idx = seg_idx + 1
                         new_pt = active_curve.points.add()
                         new_pt.co = hit_loc
+                        bind_curve_point(obj, new_pt)
                         last_idx = len(active_curve.points) - 1
                         if insert_idx < last_idx:
                             active_curve.points.move(last_idx, insert_idx)
@@ -831,6 +839,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
 
                 new_pt = active_curve.points.add()
                 new_pt.co = hit_loc
+                bind_curve_point(obj, new_pt)
                 active_curve.active_point_index = len(active_curve.points) - 1
                 tag_all_viewports_redraw()
             else:
@@ -882,6 +891,10 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
 
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
+
+        restore_temp_rest_pose(_edit_rest_armatures)
+        self._rest_armatures = []
+        enter_temp_rest_pose(obj, self._rest_armatures)
 
         self.target_obj_name = obj.name
         self.is_grabbing = False

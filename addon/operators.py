@@ -2,7 +2,7 @@ import bpy
 import bmesh
 from mathutils import Vector
 from collections import defaultdict, deque
-from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name, recalculate_curves_length, format_mass, format_volume, format_length
+from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name, recalculate_curves_length, format_mass, format_volume, format_length, enter_temp_rest_pose, _edit_rest_armatures
 
 class BIOMASS_OT_add_boundary(bpy.types.Operator):
     bl_idname = "biomass.add_boundary"
@@ -17,6 +17,8 @@ class BIOMASS_OT_add_boundary(bpy.types.Operator):
     def execute(self, context):
         if context.mode != 'EDIT_MESH':
             bpy.ops.object.mode_set(mode='EDIT')
+            enter_temp_rest_pose(context.active_object, _edit_rest_armatures)
+            tag_all_viewports_redraw()
             return {'FINISHED'}
 
         obj = context.active_object
@@ -62,7 +64,8 @@ class BIOMASS_OT_add_boundary(bpy.types.Operator):
 
         bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
         mesh.update()
-        
+        enter_temp_rest_pose(obj, _edit_rest_armatures)
+
         tag_all_viewports_redraw()
         self.report({'INFO'}, f"Virtual boundary created ({len(selected_edges)} edges).")
         return {'FINISHED'}
@@ -342,6 +345,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
             settings.total_volume = 0.0
             settings.total_mass = 0.0
             settings.average_density = 0.0
+            settings.has_center_of_mass = False
             settings.uncut_volume = 0.0
             settings.volume_error_diff = 0.0
             settings.volume_error_pct = 0.0
@@ -380,7 +384,10 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
                             island_faces.append(nf)
             islands.append(island_faces)
 
-        island_volumes = {}
+        ground_z = min((v.co.z for v in bm.verts), default=0.0)
+        settings.com_ground_z = ground_z
+
+        island_data = {}
         for island in islands:
             seg_id = -1
             if seg_attr:
@@ -408,25 +415,62 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
 
             bmesh.ops.recalc_face_normals(sub_bm, faces=sub_bm.faces)
             vol = abs(sub_bm.calc_volume(signed=False))
+
+            # Точный расчёт центра массы сегмента через тетраэдральную декомпозицию
+            weighted_center = Vector((0.0, 0.0, 0.0))
+            signed_vol_sum = 0.0
+            for face in sub_bm.faces:
+                v_list = face.verts
+                if len(v_list) >= 3:
+                    v0 = v_list[0].co
+                    for k in range(1, len(v_list) - 1):
+                        v1 = v_list[k].co
+                        v2 = v_list[k + 1].co
+                        tet_vol = (v0.dot(v1.cross(v2))) / 6.0
+                        tet_centroid = (v0 + v1 + v2) * 0.25
+                        weighted_center += tet_centroid * tet_vol
+                        signed_vol_sum += tet_vol
+
+            if abs(signed_vol_sum) > 1e-9:
+                center_island = weighted_center / signed_vol_sum
+            else:
+                center_island = sum((v.co for v in sub_bm.verts), Vector((0.0, 0.0, 0.0))) / max(len(sub_bm.verts), 1)
+
             sub_bm.free()
 
-            island_volumes[seg_id] = island_volumes.get(seg_id, 0.0) + vol
+            if seg_id not in island_data:
+                island_data[seg_id] = {"vol": 0.0, "w_center": Vector((0.0, 0.0, 0.0))}
+            island_data[seg_id]["vol"] += vol
+            island_data[seg_id]["w_center"] += center_island * vol
 
         bm.free()
         eval_obj.to_mesh_clear()
 
         total_vol = 0.0
         total_m = 0.0
+        weighted_com = Vector((0.0, 0.0, 0.0))
 
         for seg in settings.segments:
-            vol = island_volumes.get(seg.id, 0.0)
+            s_info = island_data.get(seg.id, {"vol": 0.0, "w_center": Vector((0.0, 0.0, 0.0))})
+            vol = s_info["vol"]
             seg.volume = vol
             seg.mass = vol * seg.density
             total_vol += seg.volume
             total_m += seg.mass
 
-        unassigned_vol = sum(v for s_id, v in island_volumes.items() if s_id not in [s.id for s in settings.segments])
+            if vol > 1e-9 and seg.mass > 0.0:
+                seg_centroid = s_info["w_center"] / vol
+                weighted_com += seg_centroid * seg.mass
+
+        unassigned_vol = sum(d["vol"] for s_id, d in island_data.items() if s_id not in [s.id for s in settings.segments])
         calculated_sum_vol = total_vol + unassigned_vol
+
+        if total_m > 1e-6:
+            com_world = weighted_com / total_m
+            settings.center_of_mass = obj.matrix_world.inverted() @ com_world
+            settings.has_center_of_mass = True
+        else:
+            settings.has_center_of_mass = False
 
         settings.total_volume = total_vol
         settings.total_mass = total_m

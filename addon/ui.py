@@ -250,10 +250,11 @@ class BIOMASS_PT_overlays_panel(bpy.types.Panel):
 
         layout.prop(settings, "show_overlays")
         if settings.show_overlays:
-            row = layout.row(align=True)
-            row.prop(settings, "show_curves")
-            row.prop(settings, "show_membranes")
-            row.prop(settings, "show_active_highlight")
+            grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, even_rows=True)
+            grid.prop(settings, "show_curves")
+            grid.prop(settings, "show_membranes")
+            grid.prop(settings, "show_active_highlight")
+            grid.prop(settings, "show_center_of_mass")
 
 CLASSES = (
     BIOMASS_UL_boundary_list,
