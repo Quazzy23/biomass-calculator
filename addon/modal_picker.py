@@ -293,7 +293,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                     pass
 
     def take_snapshot(self, curve_idx, curve):
-        return (curve_idx, [tuple(pt.co) for pt in curve.points], curve.active_point_index)
+        return (curve_idx, [(tuple(pt.co), pt.bind_data) for pt in curve.points], curve.active_point_index)
 
     def restore_snapshot(self, settings, snapshot):
         c_idx, pts_data, active_pt_idx = snapshot
@@ -301,9 +301,10 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
             settings.active_curve_index = c_idx
             curve = settings.curves[c_idx]
             curve.points.clear()
-            for co in pts_data:
+            for co, b_data in pts_data:
                 pt = curve.points.add()
                 pt.co = co
+                pt.bind_data = b_data
             curve.active_point_index = active_pt_idx
 
     def get_view3d_window_at(self, context, mx, my):
@@ -516,11 +517,11 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
             if hit1:
                 bb = obj.bound_box
                 diag = (Vector(bb[6]) - Vector(bb[0])).length
-                eps = max(diag * 1e-5, 1e-6)
-                hit2, loc2, norm2, f2 = obj.ray_cast(loc1 + ray_dir_loc * eps, ray_dir_loc, distance=10000.0)
-                if hit2:
-                    return (loc1 + loc2) * 0.5
-                return loc1
+                for mult in (1e-7, 1e-6, 1e-5):
+                    eps = max(diag * mult, 1e-8)
+                    hit2, loc2, norm2, f2 = obj.ray_cast(loc1 + ray_dir_loc * eps, ray_dir_loc, distance=10000.0)
+                    if hit2 and f2 != f1:
+                        return (loc1 + loc2) * 0.5
             return None
 
         else:  # 'SURFACE'
@@ -607,6 +608,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                             )
                         if hit_loc is not None:
                             target_pt.co = hit_loc
+                            target_pt.bind_data = ""
                     tag_all_viewports_redraw()
                     return {'RUNNING_MODAL'}
 
@@ -641,6 +643,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                             )
                         if hit_loc is not None:
                             target_pt.co = hit_loc
+                            target_pt.bind_data = ""
                         tag_all_viewports_redraw()
                     return {'RUNNING_MODAL'}
 
@@ -664,6 +667,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
 
                 if event.type in {'RIGHTMOUSE', 'ESC'} and event.value == 'PRESS':
                     target_pt.co = self.grab_orig_co
+                    target_pt.bind_data = getattr(self, "grab_orig_bind", "")
                     self.is_grabbing = False
                     self.is_mmb_selecting = False
                     self.axis_lock = None
@@ -742,6 +746,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
                 self.axis_space = 'GLOBAL'
                 self.saved_snap_mode = None
                 self.grab_orig_co = Vector(active_curve.points[pt_idx].co)
+                self.grab_orig_bind = active_curve.points[pt_idx].bind_data
                 self.grab_orig_snapshot = self.take_snapshot(settings.active_curve_index, active_curve)
                 self.update_axis_guide(obj)
                 self.update_header(context, settings)
@@ -905,6 +910,7 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
         self.axis_space = 'GLOBAL'
         self.saved_snap_mode = None
         self.grab_orig_co = None
+        self.grab_orig_bind = ""
         self.grab_orig_snapshot = None
         self.undo_stack = []
         self.redo_stack = []

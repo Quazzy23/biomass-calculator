@@ -164,6 +164,17 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
     has_center_of_mass: bpy.props.BoolProperty(default=False)
     com_ground_z: bpy.props.FloatProperty(default=0.0)
 
+    show_inertia: bpy.props.BoolProperty(
+        name="Inertia",
+        default=True,
+        update=tag_all_viewports_redraw
+    )
+
+    inertia_axis_1: bpy.props.FloatVectorProperty(name="Inertia Axis 1", size=3, default=(0.0, 0.0, 0.0))
+    inertia_axis_2: bpy.props.FloatVectorProperty(name="Inertia Axis 2", size=3, default=(0.0, 0.0, 0.0))
+    inertia_axis_3: bpy.props.FloatVectorProperty(name="Inertia Axis 3", size=3, default=(0.0, 0.0, 0.0))
+    has_inertia: bpy.props.BoolProperty(default=False)
+
     total_volume: bpy.props.FloatProperty(name="Total Volume", precision=6, default=0.0)
     total_mass: bpy.props.FloatProperty(name="Total Mass", precision=4, default=0.0)
     uncut_volume: bpy.props.FloatProperty(name="Uncut Volume", precision=6, default=0.0)

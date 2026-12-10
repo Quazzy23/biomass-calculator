@@ -93,7 +93,7 @@ class BIOMASS_PT_boundaries_panel(bpy.types.Panel):
                 "BIOMASS_UL_boundary_list", "",
                 settings, "boundaries",
                 settings, "active_boundary_index",
-                rows=3,
+                rows=1,
                 sort_lock=True
             )
             row = layout.row(align=True)
@@ -134,7 +134,7 @@ class BIOMASS_PT_segments_panel(bpy.types.Panel):
                 "BIOMASS_UL_segment_list", "",
                 settings, "segments",
                 settings, "active_segment_index",
-                rows=4,
+                rows=1,
                 sort_lock=True
             )
             row = layout.row(align=True)
@@ -170,7 +170,7 @@ class BIOMASS_PT_curves_panel(bpy.types.Panel):
                 "BIOMASS_UL_curve_list", "",
                 settings, "curves",
                 settings, "active_curve_index",
-                rows=3,
+                rows=1,
                 sort_lock=True
             )
             row = layout.row(align=True)
@@ -255,6 +255,7 @@ class BIOMASS_PT_overlays_panel(bpy.types.Panel):
             grid.prop(settings, "show_membranes")
             grid.prop(settings, "show_active_highlight")
             grid.prop(settings, "show_center_of_mass")
+            grid.prop(settings, "show_inertia")
 
 CLASSES = (
     BIOMASS_UL_boundary_list,

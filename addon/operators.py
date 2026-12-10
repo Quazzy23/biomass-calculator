@@ -346,6 +346,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
             settings.total_mass = 0.0
             settings.average_density = 0.0
             settings.has_center_of_mass = False
+            settings.has_inertia = False
             settings.uncut_volume = 0.0
             settings.volume_error_diff = 0.0
             settings.volume_error_pct = 0.0
@@ -387,6 +388,10 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
         ground_z = min((v.co.z for v in bm.verts), default=0.0)
         settings.com_ground_z = ground_z
 
+        anchor = obj.matrix_world.translation.copy()
+        seg_density_map = {seg.id: seg.density for seg in settings.segments}
+        s_anchor_total = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+
         island_data = {}
         for island in islands:
             seg_id = -1
@@ -416,23 +421,46 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
             bmesh.ops.recalc_face_normals(sub_bm, faces=sub_bm.faces)
             vol = abs(sub_bm.calc_volume(signed=False))
 
-            # Точный расчёт центра массы сегмента через тетраэдральную декомпозицию
+            # Точный расчёт центра объёма и моментов инерции через тетраэдры
             weighted_center = Vector((0.0, 0.0, 0.0))
             signed_vol_sum = 0.0
+            s_isl = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+            track_inertia = (seg_id in seg_density_map)
+
             for face in sub_bm.faces:
                 v_list = face.verts
                 if len(v_list) >= 3:
-                    v0 = v_list[0].co
+                    p0 = v_list[0].co - anchor
                     for k in range(1, len(v_list) - 1):
-                        v1 = v_list[k].co
-                        v2 = v_list[k + 1].co
-                        tet_vol = (v0.dot(v1.cross(v2))) / 6.0
-                        tet_centroid = (v0 + v1 + v2) * 0.25
+                        p1 = v_list[k].co - anchor
+                        p2 = v_list[k + 1].co - anchor
+                        det = p0.dot(p1.cross(p2))
+                        tet_vol = det / 6.0
+                        tet_centroid = (p0 + p1 + p2) * 0.25
                         weighted_center += tet_centroid * tet_vol
                         signed_vol_sum += tet_vol
 
-            if abs(signed_vol_sum) > 1e-9:
-                center_island = weighted_center / signed_vol_sum
+                        if track_inertia:
+                            c_diag = det / 60.0
+                            c_off = det / 120.0
+                            s_isl[0][0] += c_diag * (p0.x*p0.x + p1.x*p1.x + p2.x*p2.x + p0.x*p1.x + p0.x*p2.x + p1.x*p2.x)
+                            s_isl[1][1] += c_diag * (p0.y*p0.y + p1.y*p1.y + p2.y*p2.y + p0.y*p1.y + p0.y*p2.y + p1.y*p2.y)
+                            s_isl[2][2] += c_diag * (p0.z*p0.z + p1.z*p1.z + p2.z*p2.z + p0.z*p1.z + p0.z*p2.z + p1.z*p2.z)
+
+                            s_isl[0][1] += c_off * (p0.x*(2*p0.y + p1.y + p2.y) + p1.x*(p0.y + 2*p1.y + p2.y) + p2.x*(p0.y + p1.y + 2*p2.y))
+                            s_isl[0][2] += c_off * (p0.x*(2*p0.z + p1.z + p2.z) + p1.x*(p0.z + 2*p1.z + p2.z) + p2.x*(p0.z + p1.z + 2*p2.z))
+                            s_isl[1][2] += c_off * (p0.y*(2*p0.z + p1.z + p2.z) + p1.y*(p0.z + 2*p1.z + p2.z) + p2.y*(p0.z + p1.z + 2*p2.z))
+
+            if abs(signed_vol_sum) > 1e-12:
+                center_island = anchor + (weighted_center / signed_vol_sum)
+                if track_inertia:
+                    factor = (vol / signed_vol_sum) * seg_density_map[seg_id]
+                    s_isl[1][0] = s_isl[0][1]
+                    s_isl[2][0] = s_isl[0][2]
+                    s_isl[2][1] = s_isl[1][2]
+                    for r in range(3):
+                        for c in range(3):
+                            s_anchor_total[r][c] += s_isl[r][c] * factor
             else:
                 center_island = sum((v.co for v in sub_bm.verts), Vector((0.0, 0.0, 0.0))) / max(len(sub_bm.verts), 1)
 
@@ -467,10 +495,31 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
 
         if total_m > 1e-6:
             com_world = weighted_com / total_m
-            settings.center_of_mass = obj.matrix_world.inverted() @ com_world
+            m_inv = obj.matrix_world.inverted()
+            settings.center_of_mass = m_inv @ com_world
             settings.has_center_of_mass = True
+
+            try:
+                import numpy as np
+                r_rel = com_world - anchor
+                s_mat = np.array(s_anchor_total, dtype=np.float64)
+                s_com = s_mat - total_m * np.outer([r_rel.x, r_rel.y, r_rel.z], [r_rel.x, r_rel.y, r_rel.z])
+                cov = s_com / total_m
+                eigvals, eigvecs = np.linalg.eigh(cov)
+                eigvals = np.maximum(eigvals, 1e-12)
+                radii = np.sqrt(5.0 * eigvals)
+
+                m_inv_3 = m_inv.to_3x3()
+                settings.inertia_axis_1 = m_inv_3 @ (Vector(eigvecs[:, 0]) * float(radii[0]))
+                settings.inertia_axis_2 = m_inv_3 @ (Vector(eigvecs[:, 1]) * float(radii[1]))
+                settings.inertia_axis_3 = m_inv_3 @ (Vector(eigvecs[:, 2]) * float(radii[2]))
+                settings.has_inertia = True
+            except Exception as e:
+                print(f"[BioMass Inertia Error]: {e}")
+                settings.has_inertia = False
         else:
             settings.has_center_of_mass = False
+            settings.has_inertia = False
 
         settings.total_volume = total_vol
         settings.total_mass = total_m

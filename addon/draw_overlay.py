@@ -106,7 +106,7 @@ def get_highlight_batch(obj, eval_obj, eval_mesh, active_seg, shader, bm_edit=No
 
     bb = eval_obj.bound_box
     bbox_diag = Vector(bb[6]) - Vector(bb[0])
-    offset_dist = max(bbox_diag.length * 0.0008, 0.0001)
+    offset_dist = max(bbox_diag.length * 0.0008, 1e-7)
 
     if bm_edit is not None:
         n_verts = len(bm_edit.verts)
@@ -341,7 +341,7 @@ def draw_viewport_overlays():
 
             # Напольное кольцо проекции с перекрестием
             bb = eval_obj.bound_box
-            radius = max((Vector(bb[6]) - Vector(bb[0])).length * 0.02, 0.05)
+            radius = max((Vector(bb[6]) - Vector(bb[0])).length * 0.02, 1e-5)
             ring_pts = []
             segments_n = 32
             for i in range(segments_n):
@@ -362,6 +362,34 @@ def draw_viewport_overlays():
             poly_shader.uniform_float("color", (0.15, 0.85, 1.0, 0.85))
             batch_ring = batch_for_shader(poly_shader, 'LINES', {"pos": ring_pts})
             batch_ring.draw(poly_shader)
+
+        # Отрисовка 3D-овалов (Эллипсоида Инерции) вокруг Центра Масс
+        if settings.show_inertia and settings.has_inertia and settings.has_center_of_mass:
+            com = matrix @ Vector(settings.center_of_mass)
+            m3 = matrix.to_3x3()
+            a1 = m3 @ Vector(settings.inertia_axis_1)
+            a2 = m3 @ Vector(settings.inertia_axis_2)
+            a3 = m3 @ Vector(settings.inertia_axis_3)
+
+            gpu.state.blend_set('ALPHA')
+            gpu.state.depth_test_set('NONE')
+            gpu.state.depth_mask_set(False)
+
+            poly_shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+            region = context.region
+            poly_shader.bind()
+            poly_shader.uniform_float("viewportSize", (region.width, region.height))
+            poly_shader.uniform_float("lineWidth", 1.5)
+            poly_shader.uniform_float("color", (0.75, 0.45, 1.0, 0.55))
+
+            segs_ell = 64
+            for u, v in ((a1, a2), (a2, a3), (a1, a3)):
+                ell_pts = []
+                for i in range(segs_ell + 1):
+                    ang = (2.0 * math.pi * i) / segs_ell
+                    ell_pts.append(com + u * math.cos(ang) + v * math.sin(ang))
+                batch_ell = batch_for_shader(poly_shader, 'LINE_STRIP', {"pos": ell_pts})
+                batch_ell.draw(poly_shader)
 
         # Отрисовка оси (X/Y/Z) в стиле Blender по цветам текущей темы
         if _axis_guide.get("active") and _axis_guide.get("origin") is not None and _axis_guide.get("dir") is not None:

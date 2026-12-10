@@ -144,7 +144,7 @@ def get_ordered_vertices_from_edges(edges):
     return ordered
 
 def bind_curve_point(obj, pt):
-    """Привязывает точку кривой к локальной тройке вершин меша"""
+    """Привязывает точку кривой к локальной тройке вершин меша (независимо от масштаба)"""
     mesh = obj.data
     n_verts = len(mesh.vertices)
     if n_verts < 3:
@@ -165,29 +165,30 @@ def bind_curve_point(obj, pt):
     center = (v0 + v1 + v2) / 3.0
     e1 = v1 - v0
     e2 = v2 - v0
-    n = e1.cross(e2)
+    diff = pt_co - center
 
-    if n.length_squared < 1e-10:
-        pt.bind_data = f"{i0},{i1},{i2},0,0,0,flat"
+    if e1.length_squared < 1e-24 or e2.length_squared < 1e-24:
+        pt.bind_data = f"{i0},{i1},{i2},{diff.x:.10g},{diff.y:.10g},{diff.z:.10g},offset"
         return
 
     t = e1.normalized()
+    n = t.cross(e2.normalized())
+
+    if n.length_squared < 1e-10:
+        pt.bind_data = f"{i0},{i1},{i2},{diff.x:.10g},{diff.y:.10g},{diff.z:.10g},offset"
+        return
+
     n_norm = n.normalized()
     b = n_norm.cross(t)
 
-    # Локальные координаты точки относительно триплета вершин
-    diff = pt_co - center
     lx = diff.dot(t)
     ly = diff.dot(b)
     lz = diff.dot(n_norm)
 
-    pt.bind_data = f"{i0},{i1},{i2},{lx:.6f},{ly:.6f},{lz:.6f}"
+    pt.bind_data = f"{i0},{i1},{i2},{lx:.10g},{ly:.10g},{lz:.10g}"
 
 def get_point_deformed_co(obj, eval_mesh, pt):
     """Возвращает актуальные координаты точки с учётом позы скелета"""
-    if not pt.bind_data:
-        bind_curve_point(obj, pt)
-
     if not pt.bind_data or not eval_mesh:
         return Vector(pt.co)
 
@@ -203,20 +204,23 @@ def get_point_deformed_co(obj, eval_mesh, pt):
         v2 = eval_mesh.vertices[i2].co
         center = (v0 + v1 + v2) / 3.0
 
-        if len(parts) > 6 and parts[6] == "flat":
-            return center
-
         lx = float(parts[3])
         ly = float(parts[4])
         lz = float(parts[5])
 
+        if len(parts) > 6 and parts[6] in ("offset", "flat"):
+            return center + Vector((lx, ly, lz))
+
         e1 = v1 - v0
         e2 = v2 - v0
-        n = e1.cross(e2)
-        if n.length_squared < 1e-10:
-            return center
+        if e1.length_squared < 1e-24 or e2.length_squared < 1e-24:
+            return Vector(pt.co)
 
         t = e1.normalized()
+        n = t.cross(e2.normalized())
+        if n.length_squared < 1e-10:
+            return Vector(pt.co)
+
         n_norm = n.normalized()
         b = n_norm.cross(t)
 
@@ -239,6 +243,9 @@ def recalculate_curves_length(obj):
     for curve in settings.curves:
         pts = curve.points
         if len(pts) >= 2:
+            for pt in pts:
+                if not pt.bind_data:
+                    bind_curve_point(obj, pt)
             world_pts = [matrix @ get_point_deformed_co(obj, eval_mesh, pt) for pt in pts]
             curve.length = sum((world_pts[i + 1] - world_pts[i]).length for i in range(len(world_pts) - 1))
         else:
