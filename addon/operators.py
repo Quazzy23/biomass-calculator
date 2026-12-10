@@ -1,8 +1,10 @@
 import bpy
 import bmesh
+import mathutils
 from mathutils import Vector
 from collections import defaultdict, deque
 from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name, recalculate_curves_length, format_mass, format_volume, format_length, enter_temp_rest_pose, _edit_rest_armatures
+from .draw_overlay import set_sole_tris_cache
 
 class BIOMASS_OT_add_boundary(bpy.types.Operator):
     bl_idname = "biomass.add_boundary"
@@ -306,6 +308,152 @@ class BIOMASS_OT_clear_all_boundaries(bpy.types.Operator):
         self.report({'INFO'}, "All boundaries cleared.")
         return {'FINISHED'}
 
+def _convex_hull_2d_indices(pts_2d):
+    """Возвращает индексы точек выпуклой оболочки против часовой стрелки"""
+    n = len(pts_2d)
+    if n <= 2:
+        return list(range(n))
+
+    order = sorted(range(n), key=lambda i: (pts_2d[i][0], pts_2d[i][1]))
+
+    def cross(o_idx, a_idx, b_idx):
+        ox, oy = pts_2d[o_idx]
+        ax, ay = pts_2d[a_idx]
+        bx, by = pts_2d[b_idx]
+        return (ax - ox) * (by - oy) - (ay - oy) * (bx - ox)
+
+    lower = []
+    for i in order:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], i) <= 1e-9:
+            lower.pop()
+        lower.append(i)
+
+    upper = []
+    for i in reversed(order):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], i) <= 1e-9:
+            upper.pop()
+        upper.append(i)
+
+    return lower[:-1] + upper[:-1]
+
+def _is_point_in_support(c_xy, pts_2d, hull_indices, tol_radius):
+    if len(pts_2d) == 0:
+        return False
+    if len(pts_2d) == 1:
+        dx = c_xy[0] - pts_2d[0][0]
+        dy = c_xy[1] - pts_2d[0][1]
+        return (dx * dx + dy * dy) ** 0.5 <= tol_radius
+    if len(hull_indices) == 2:
+        p0 = Vector((pts_2d[hull_indices[0]][0], pts_2d[hull_indices[0]][1]))
+        p1 = Vector((pts_2d[hull_indices[1]][0], pts_2d[hull_indices[1]][1]))
+        c = Vector((c_xy[0], c_xy[1]))
+        d = p1 - p0
+        if d.length_squared < 1e-12:
+            return (c - p0).length <= tol_radius
+        t = (c - p0).dot(d) / d.length_squared
+        if t < -0.02 or t > 1.02:
+            return False
+        proj = p0 + d * max(0.0, min(1.0, t))
+        return (c - proj).length <= tol_radius
+
+    cx, cy = c_xy
+    m = len(hull_indices)
+    for k in range(m):
+        ax, ay = pts_2d[hull_indices[k]]
+        bx, by = pts_2d[hull_indices[(k + 1) % m]]
+        edge_len = ((bx - ax) ** 2 + (by - ay) ** 2) ** 0.5
+        cross_val = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        if cross_val < -1e-5 * max(edge_len, 1.0):
+            return False
+    return True
+
+def _project_point_to_hull(c_xy, pts_2d, hull_indices):
+    if len(hull_indices) == 1:
+        return pts_2d[hull_indices[0]]
+    cx, cy = c_xy
+    best_pt = pts_2d[hull_indices[0]]
+    best_dist2 = float('inf')
+    m = len(hull_indices)
+    for k in range(m):
+        ax, ay = pts_2d[hull_indices[k]]
+        bx, by = pts_2d[hull_indices[(k + 1) % m]]
+        dx, dy = bx - ax, by - ay
+        len2 = dx * dx + dy * dy
+        if len2 < 1e-12:
+            px, py = ax, ay
+        else:
+            t = max(0.0, min(1.0, ((cx - ax) * dx + (cy - ay) * dy) / len2))
+            px, py = ax + t * dx, ay + t * dy
+        d2 = (cx - px) ** 2 + (cy - py) ** 2
+        if d2 < best_dist2:
+            best_dist2 = d2
+            best_pt = (px, py)
+    return best_pt
+
+def _solve_support_loads(c_xy, pts_2d, hull_indices, is_stable):
+    """Решает распределение долей нагрузки [w_0, ..., w_{n-1}] (сумма = 1.0, w_i >= 0)"""
+    import numpy as np
+    n = len(pts_2d)
+    if n == 0:
+        return []
+    if n == 1:
+        return [1.0]
+
+    target = c_xy if is_stable else _project_point_to_hull(c_xy, pts_2d, hull_indices)
+
+    active = list(range(n))
+    for _ in range(n):
+        k = len(active)
+        if k == 1:
+            weights = [0.0] * n
+            weights[active[0]] = 1.0
+            return weights
+        if k == 2:
+            i0, i1 = active[0], active[1]
+            p0 = Vector((pts_2d[i0][0], pts_2d[i0][1]))
+            p1 = Vector((pts_2d[i1][0], pts_2d[i1][1]))
+            c = Vector((target[0], target[1]))
+            d = p1 - p0
+            t = 0.5 if d.length_squared < 1e-12 else max(0.0, min(1.0, (c - p0).dot(d) / d.length_squared))
+            weights = [0.0] * n
+            weights[i0] = 1.0 - t
+            weights[i1] = t
+            return weights
+
+        # Для 3+ опор: минимальная норма (минимум нагрузки на суставы) с сохранением моментов
+        M = np.array([
+            [pts_2d[i][0] for i in active],
+            [pts_2d[i][1] for i in active],
+            [1.0 for _ in active]
+        ], dtype=np.float64)
+        rhs = np.array([target[0], target[1], 1.0], dtype=np.float64)
+
+        try:
+            gram = M @ M.T
+            lam = np.linalg.pinv(gram) @ rhs
+            w_act = M.T @ lam
+        except Exception:
+            w_act = np.ones(k, dtype=np.float64) / k
+
+        min_pos = int(np.argmin(w_act))
+        if w_act[min_pos] < -1e-6:
+            active.pop(min_pos)
+            continue
+
+        w_act = np.maximum(w_act, 0.0)
+        s = float(w_act.sum())
+        if s > 1e-9:
+            w_act /= s
+        else:
+            w_act = np.ones(k, dtype=np.float64) / k
+
+        weights = [0.0] * n
+        for idx_pos, orig_i in enumerate(active):
+            weights[orig_i] = float(w_act[idx_pos])
+        return weights
+
+    return [1.0 / n] * n
+
 class BIOMASS_OT_calculate_mass(bpy.types.Operator):
     bl_idname = "biomass.calculate_mass"
     bl_label = "Calculate"
@@ -334,6 +482,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
         bm.transform(obj.matrix_world)
         bm.edges.ensure_lookup_table()
         bm.faces.ensure_lookup_table()
+        bm.normal_update()
 
         is_watertight = all(len(e.link_faces) == 2 for e in bm.edges)
         settings.is_manifold = is_watertight
@@ -347,6 +496,9 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
             settings.average_density = 0.0
             settings.has_center_of_mass = False
             settings.has_inertia = False
+            settings.support_points.clear()
+            settings.support_hull_indices = ""
+            settings.support_is_stable = True
             settings.uncut_volume = 0.0
             settings.volume_error_diff = 0.0
             settings.volume_error_pct = 0.0
@@ -364,6 +516,153 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
 
         cut_layer = bm.edges.layers.int.get(ATTR_CUT_EDGE)
         seg_attr = eval_mesh.attributes.get(ATTR_SEGMENT_ID)
+
+        # Поиск подошв лап и их центров давления по площади (с визуальным DEBUG)
+        local_sole_tris = []
+        z_vals = [v.co.z for v in bm.verts]
+        ground_z_pre = min(z_vals, default=0.0)
+        max_z_pre = max(z_vals, default=0.0)
+        model_height = max(max_z_pre - ground_z_pre, 1e-6)
+
+        # Диапазон стопы: только реальная подошва у пола (не выше N% (число перед 0.03) от роста)
+        foot_zone_z = ground_z_pre + max(model_height * 0.005, 0.03)
+        touch_tol = max(model_height * 0.025, 0.015)
+        merge_dist = max(model_height * 0.08, 0.05)
+        seg_name_map = {seg.id: seg.name for seg in settings.segments}
+
+        # 1. Ищем только полигоны ПОДОШВЫ (смотрят строго вниз к полу, угол не круче 45 градусов)
+        sole_faces = []
+        for f in bm.faces:
+            if f.normal.z < -0.65:
+                min_fz = min(v.co.z for v in f.verts)
+                if min_fz <= foot_zone_z:
+                    sole_faces.append(f)
+
+        # 2. Группируем полигоны подошв по связности
+        sole_set = set(sole_faces)
+        visited_f = set()
+        foot_clusters = []
+
+        for f in sole_faces:
+            if f in visited_f:
+                continue
+            cluster_f = [f]
+            visited_f.add(f)
+            q = deque([f])
+            while q:
+                cf = q.popleft()
+                for e in cf.edges:
+                    for nxt_f in e.link_faces:
+                        if nxt_f in sole_set and nxt_f not in visited_f:
+                            visited_f.add(nxt_f)
+                            q.append(nxt_f)
+                            cluster_f.append(nxt_f)
+
+            min_cz = min(min(v.co.z for v in face.verts) for face in cluster_f)
+            if min_cz <= ground_z_pre + touch_tol:
+                w_xy = Vector((0.0, 0.0))
+                a_sum = 0.0
+                f_ids = []
+                for face in cluster_f:
+                    fa = face.calc_area()
+                    if fa > 0.0:
+                        fc = face.calc_center_median()
+                        w_xy.x += fc.x * fa
+                        w_xy.y += fc.y * fa
+                        a_sum += fa
+                    if seg_attr and face.index < len(seg_attr.data) and seg_attr.data[face.index].value >= 0:
+                        f_ids.append(seg_attr.data[face.index].value)
+
+                c_xy = (w_xy / a_sum) if a_sum > 1e-12 else Vector((0.0, 0.0))
+                c_seg_id = max(set(f_ids), key=f_ids.count) if f_ids else -1
+                foot_clusters.append({
+                    "faces": cluster_f,
+                    "xy": c_xy,
+                    "seg_id": c_seg_id,
+                    "area": a_sum,
+                    "min_z": min_cz
+                })
+
+        # 3. Объединяем пальцы и подушечки одной лапы
+        merged_footprints = []
+        used_fc = set()
+        for i in range(len(foot_clusters)):
+            if i in used_fc:
+                continue
+            grp = list(foot_clusters[i]["faces"])
+            grp_seg = foot_clusters[i]["seg_id"]
+            used_fc.add(i)
+            changed = True
+            while changed:
+                changed = False
+                g_xy = Vector((0.0, 0.0))
+                g_a = 0.0
+                for face in grp:
+                    fa = face.calc_area()
+                    fc = face.calc_center_median()
+                    g_xy.x += fc.x * fa
+                    g_xy.y += fc.y * fa
+                    g_a += fa
+                cur_center = (g_xy / g_a) if g_a > 1e-12 else Vector((0.0, 0.0))
+
+                for j in range(len(foot_clusters)):
+                    if j in used_fc:
+                        continue
+                    oth = foot_clusters[j]
+                    if grp_seg >= 0 and oth["seg_id"] >= 0 and grp_seg != oth["seg_id"]:
+                        continue
+                    if (oth["xy"] - cur_center).length <= merge_dist:
+                        grp.extend(oth["faces"])
+                        if grp_seg < 0:
+                            grp_seg = oth["seg_id"]
+                        used_fc.add(j)
+                        changed = True
+
+            fin_xy = Vector((0.0, 0.0))
+            fin_a = 0.0
+            for face in grp:
+                v_pts = [v.co for v in face.verts]
+                n_v = len(v_pts)
+                if n_v < 3:
+                    continue
+
+                if n_v == 3:
+                    tri_coords = [(v_pts[0], v_pts[1], v_pts[2])]
+                elif n_v == 4:
+                    tri_coords = [
+                        (v_pts[0], v_pts[1], v_pts[2]),
+                        (v_pts[0], v_pts[2], v_pts[3])
+                    ]
+                else:
+                    # Вогнутые N-гоны (как полумесяц): честная триангуляция без выхода в пустоту
+                    poly2d = [Vector((p.x, p.y)) for p in v_pts]
+                    indices = mathutils.geometry.tessellate_polygon([poly2d])
+                    tri_coords = [(v_pts[i0], v_pts[i1], v_pts[i2]) for i0, i1, i2 in indices]
+
+                f_norm = face.normal.normalized()
+                offset_dist = max(model_height * 0.0008, 1e-6)
+                n_offset = f_norm * offset_dist
+
+                for p0, p1, p2 in tri_coords:
+                    # Площадь и центр каждого реального треугольника (чистая математика без сдвига)
+                    t_area = 0.5 * abs((p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y))
+                    if t_area > 1e-12:
+                        t_center = (p0 + p1 + p2) * (1.0 / 3.0)
+                        fin_xy.x += t_center.x * t_area
+                        fin_xy.y += t_center.y * t_area
+                        fin_a += t_area
+
+                    # Для отрисовки добавляем микро-отступ наружу, чтобы убрать конфликт с мешем
+                    local_sole_tris.extend([p0 + n_offset, p1 + n_offset, p2 + n_offset])
+
+            final_center_xy = (fin_xy / fin_a) if fin_a > 1e-12 else Vector((0.0, 0.0))
+            fin_z = min(min(v.co.z for v in face.verts) for face in grp)
+            lbl = seg_name_map.get(grp_seg, f"Foot_{len(merged_footprints) + 1}")
+
+            merged_footprints.append({
+                "pos_world": Vector((final_center_xy.x, final_center_xy.y, fin_z)),
+                "label": lbl,
+            })
 
         cut_edges = [e for e in bm.edges if cut_layer and e[cut_layer] == 1]
         if cut_edges:
@@ -517,9 +816,32 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
             except Exception as e:
                 print(f"[BioMass Inertia Error]: {e}")
                 settings.has_inertia = False
+            if len(merged_footprints) > 0:
+                pts_2d = [(fp["pos_world"].x, fp["pos_world"].y) for fp in merged_footprints]
+                hull_idx = _convex_hull_2d_indices(pts_2d)
+                stab_tol = max(model_height * 0.04, 1e-5)
+                is_stab = _is_point_in_support((com_world.x, com_world.y), pts_2d, hull_idx, stab_tol)
+                weights = _solve_support_loads((com_world.x, com_world.y), pts_2d, hull_idx, is_stab)
+
+                settings.support_points.clear()
+                for fp, w in zip(merged_footprints, weights):
+                    sp = settings.support_points.add()
+                    sp.co = m_inv @ fp["pos_world"]
+                    sp.label = fp["label"]
+                    sp.load_fraction = w
+                    sp.load_mass = w * total_m
+                settings.support_hull_indices = ",".join(str(idx) for idx in hull_idx)
+                settings.support_is_stable = is_stab
+            else:
+                settings.support_points.clear()
+                settings.support_hull_indices = ""
+                settings.support_is_stable = True
         else:
             settings.has_center_of_mass = False
             settings.has_inertia = False
+            settings.support_points.clear()
+            settings.support_hull_indices = ""
+            settings.support_is_stable = True
 
         settings.total_volume = total_vol
         settings.total_mass = total_m
@@ -529,6 +851,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
         settings.volume_error_diff = diff
         settings.volume_error_pct = (diff / uncut_vol * 100.0) if uncut_vol > 1e-8 else 0.0
 
+        set_sole_tris_cache(obj.name, local_sole_tris)
         tag_all_viewports_redraw()
         self.report({'INFO'}, f"Calculation finished. Spine: {format_length(settings.spine_length)} | Mass: {format_mass(total_m)} | Error: {format_volume(diff)}")
         return {'FINISHED'}

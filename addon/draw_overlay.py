@@ -1,16 +1,21 @@
 import bpy
 import gpu
+import blf
 import math
 import bmesh
 import mathutils
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
-from .utils import ATTR_SEGMENT_ID, get_point_deformed_co
+from .utils import ATTR_SEGMENT_ID, get_point_deformed_co, format_mass
 
 _draw_handler = None
 _draw_pixel_handler = None
 _highlight_cache = {}
+_sole_tris_cache = {}
+
+def set_sole_tris_cache(obj_name, tris):
+    _sole_tris_cache[obj_name] = tris
 _ground_z_cache = {}
 _axis_guide = {"active": False, "origin": None, "dir": None, "axis": 'X'}
 _insert_preview = {"active": False, "p0": None, "p1": None}
@@ -391,6 +396,86 @@ def draw_viewport_overlays():
                 batch_ell = batch_for_shader(poly_shader, 'LINE_STRIP', {"pos": ell_pts})
                 batch_ell.draw(poly_shader)
 
+        # DEBUG: Отрисовка полигонов, которые скрипт определил как реальную подошву
+        sole_tris = _sole_tris_cache.get(obj.name, [])
+        if settings.show_support and len(sole_tris) > 0:
+            gpu.state.blend_set('ALPHA')
+            gpu.state.depth_test_set('LESS_EQUAL')
+            gpu.state.depth_mask_set(False)
+
+            b_sole = batch_for_shader(shader, 'TRIS', {"pos": sole_tris})
+            shader.bind()
+            shader.uniform_float("color", (1.0, 0.55, 0.0, 0.45))
+            b_sole.draw(shader)
+
+        # Отрисовка многоугольника опоры и пятен контакта (Support Polygon)
+        if settings.show_support and len(settings.support_points) > 0:
+            sup_world = [matrix @ Vector(sp.co) for sp in settings.support_points]
+            col_fill = (0.18, 0.9, 0.55, 0.14) if settings.support_is_stable else (1.0, 0.25, 0.25, 0.18)
+            col_line = (0.2, 0.95, 0.6, 0.75) if settings.support_is_stable else (1.0, 0.3, 0.3, 0.85)
+
+            gpu.state.blend_set('ALPHA')
+            gpu.state.depth_test_set('LESS_EQUAL')
+            gpu.state.depth_mask_set(False)
+
+            poly_shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+            region = context.region
+
+            try:
+                hull_indices = [int(x) for x in settings.support_hull_indices.split(",") if x]
+            except ValueError:
+                hull_indices = []
+
+            hull_pts = [sup_world[i] for i in hull_indices if i < len(sup_world)]
+
+            if len(hull_pts) >= 3:
+                fill_tris = []
+                for i in range(1, len(hull_pts) - 1):
+                    fill_tris.extend([hull_pts[0], hull_pts[i], hull_pts[i + 1]])
+                b_fill = batch_for_shader(shader, 'TRIS', {"pos": fill_tris})
+                shader.bind()
+                shader.uniform_float("color", col_fill)
+                b_fill.draw(shader)
+
+                border_pts = []
+                for i in range(len(hull_pts)):
+                    border_pts.append(hull_pts[i])
+                    border_pts.append(hull_pts[(i + 1) % len(hull_pts)])
+                poly_shader.bind()
+                poly_shader.uniform_float("viewportSize", (region.width, region.height))
+                poly_shader.uniform_float("lineWidth", 1.8)
+                poly_shader.uniform_float("color", col_line)
+                batch_border = batch_for_shader(poly_shader, 'LINES', {"pos": border_pts})
+                batch_border.draw(poly_shader)
+            elif len(hull_pts) == 2:
+                poly_shader.bind()
+                poly_shader.uniform_float("viewportSize", (region.width, region.height))
+                poly_shader.uniform_float("lineWidth", 2.2)
+                poly_shader.uniform_float("color", col_line)
+                batch_seg = batch_for_shader(poly_shader, 'LINES', {"pos": [hull_pts[0], hull_pts[1]]})
+                batch_seg.draw(poly_shader)
+
+            # Кольца на каждом пятне контакта
+            bb = eval_obj.bound_box
+            base_r = max((Vector(bb[6]) - Vector(bb[0])).length * 0.015, 1e-5)
+            ring_lines = []
+            for idx_s, sp in enumerate(settings.support_points):
+                p_c = sup_world[idx_s]
+                r_f = base_r * (0.6 + 1.2 * sp.load_fraction)
+                segs_f = 20
+                for s in range(segs_f):
+                    a0 = (2.0 * math.pi * s) / segs_f
+                    a1 = (2.0 * math.pi * (s + 1)) / segs_f
+                    ring_lines.append(Vector((p_c.x + r_f * math.cos(a0), p_c.y + r_f * math.sin(a0), p_c.z)))
+                    ring_lines.append(Vector((p_c.x + r_f * math.cos(a1), p_c.y + r_f * math.sin(a1), p_c.z)))
+            if ring_lines:
+                poly_shader.bind()
+                poly_shader.uniform_float("viewportSize", (region.width, region.height))
+                poly_shader.uniform_float("lineWidth", 1.4)
+                poly_shader.uniform_float("color", col_line)
+                batch_rings = batch_for_shader(poly_shader, 'LINES', {"pos": ring_lines})
+                batch_rings.draw(poly_shader)
+
         # Отрисовка оси (X/Y/Z) в стиле Blender по цветам текущей темы
         if _axis_guide.get("active") and _axis_guide.get("origin") is not None and _axis_guide.get("dir") is not None:
             orig = _axis_guide["origin"]
@@ -500,6 +585,41 @@ def draw_spine_nodes_2d():
             print(f"[BioMass CoM Draw Error]: {e}")
         finally:
             gpu.state.blend_set('NONE')
+
+            # Подписи нагрузки на каждую точку опоры на экране
+    if settings.show_support and len(settings.support_points) > 0:
+        try:
+            font_id = 0
+            blf.size(font_id, 13)
+            blf.enable(font_id, blf.SHADOW)
+            blf.shadow(font_id, 3, 0.0, 0.0, 0.0, 0.9)
+            blf.shadow_offset(font_id, 1, -1)
+
+            txt_col = (0.75, 1.0, 0.85, 0.95) if settings.support_is_stable else (1.0, 0.45, 0.45, 0.95)
+            blf.color(font_id, *txt_col)
+
+            for sp in settings.support_points:
+                pt_2d = view3d_utils.location_3d_to_region_2d(region, rv3d, matrix @ Vector(sp.co))
+                if pt_2d is None:
+                    continue
+                pct = sp.load_fraction * 100.0
+                m_str = format_mass(sp.load_mass)
+                lbl = f"{sp.label}: {pct:.1f}% ({m_str})" if sp.label else f"{pct:.1f}% ({m_str})"
+                blf.position(font_id, pt_2d.x + 12.0, pt_2d.y - 5.0, 0.0)
+                blf.draw(font_id, lbl)
+
+            if not settings.support_is_stable and settings.has_center_of_mass:
+                com_w = matrix @ Vector(settings.center_of_mass)
+                g_pt = Vector((com_w.x, com_w.y, min((matrix @ Vector(sp.co)).z for sp in settings.support_points)))
+                g_2d = view3d_utils.location_3d_to_region_2d(region, rv3d, g_pt)
+                if g_2d is not None:
+                    blf.color(font_id, 1.0, 0.35, 0.35, 1.0)
+                    blf.position(font_id, g_2d.x + 12.0, g_2d.y - 6.0, 0.0)
+                    blf.draw(font_id, "UNSTABLE")
+
+            blf.disable(font_id, blf.SHADOW)
+        except Exception as e:
+            print(f"[BioMass Support Text Error]: {e}")
 
     if not settings.show_curves or len(settings.curves) == 0:
         return

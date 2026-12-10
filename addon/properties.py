@@ -72,6 +72,12 @@ class BiomassCurveItem(bpy.types.PropertyGroup):
         update=tag_all_viewports_redraw
     )
 
+class BiomassSupportPoint(bpy.types.PropertyGroup):
+    co: bpy.props.FloatVectorProperty(name="Coordinates", size=3, default=(0.0, 0.0, 0.0))
+    label: bpy.props.StringProperty(name="Label", default="")
+    load_fraction: bpy.props.FloatProperty(name="Load Fraction", default=0.0)
+    load_mass: bpy.props.FloatProperty(name="Load Mass (kg)", default=0.0)
+
 class BiomassBoundaryItem(bpy.types.PropertyGroup):
     name: bpy.props.StringProperty(name="Name", default="Boundary")
     edge_indices: bpy.props.StringProperty(name="Edge Indices", default="")
@@ -174,6 +180,14 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
     inertia_axis_2: bpy.props.FloatVectorProperty(name="Inertia Axis 2", size=3, default=(0.0, 0.0, 0.0))
     inertia_axis_3: bpy.props.FloatVectorProperty(name="Inertia Axis 3", size=3, default=(0.0, 0.0, 0.0))
     has_inertia: bpy.props.BoolProperty(default=False)
+    show_support: bpy.props.BoolProperty(
+        name="Support Loads",
+        default=True,
+        update=tag_all_viewports_redraw
+    )
+    support_points: bpy.props.CollectionProperty(type=BiomassSupportPoint)
+    support_hull_indices: bpy.props.StringProperty(default="")
+    support_is_stable: bpy.props.BoolProperty(default=True)
 
     total_volume: bpy.props.FloatProperty(name="Total Volume", precision=6, default=0.0)
     total_mass: bpy.props.FloatProperty(name="Total Mass", precision=4, default=0.0)
@@ -187,5 +201,6 @@ CLASSES = (
     BiomassSegmentItem,
     BiomassCurvePoint,
     BiomassCurveItem,
+    BiomassSupportPoint,
     BiomassObjectSettings,
 )

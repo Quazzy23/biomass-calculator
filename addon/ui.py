@@ -256,6 +256,7 @@ class BIOMASS_PT_overlays_panel(bpy.types.Panel):
             grid.prop(settings, "show_active_highlight")
             grid.prop(settings, "show_center_of_mass")
             grid.prop(settings, "show_inertia")
+            grid.prop(settings, "show_support")
 
 CLASSES = (
     BIOMASS_UL_boundary_list,
