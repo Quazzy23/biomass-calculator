@@ -103,8 +103,9 @@ def get_free_boundary_name(settings):
 def tag_all_viewports_redraw(self=None, context=None):
     """Только обновляет отрисовку во вьюпорте, не трогая списки сзади"""
     try:
-        from .draw_overlay import _highlight_cache
+        from .draw_overlay import _highlight_cache, _sole_batch_cache
         _highlight_cache.clear()
+        _sole_batch_cache.clear()
     except ImportError:
         pass
 

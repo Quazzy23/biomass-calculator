@@ -1,6 +1,6 @@
 # 🧬 BioMass Calculator for Blender
 
-**BioMass Calculator** is a lightweight, non-destructive topological volume, mass, and morphometric calculation addon designed for Blender 4.0–5.1. It allows paleontologists, 3D artists, and modelers to divide complex creatures into virtual segments, measure lengths, heights, calculate precise volumes ($m^3$) and masses ($kg$), and render real-time GPU overlays without altering base geometry.
+**BioMass Calculator** is a lightweight, non-destructive topological volume, mass, morphometric, and biomechanical analysis addon designed for Blender 4.0–5.1. It allows paleontologists, 3D artists, and modelers to divide complex creatures into virtual segments, measure spine lengths and wingspans, compute precise volumes ($m^3$) and masses ($kg$), and inspect Center of Mass, inertia ellipsoids, and ground load distribution in real time without altering base geometry.
 
 ---
 
@@ -9,8 +9,10 @@
 *   **Non-Destructive Segmentation:** Split models into virtual compartments using edge-loop partitions without altering underlying geometry.
 *   **Virtual Curves & Measurements:** Measure spine length, wingspan, and other morphometric parameters using smart snap modes (Center, Volume, Surface).
 *   **Precise Volume & Mass Engine:** Compute accurate volumes ($m^3$) and masses ($kg$) based on custom material densities ($kg/m^3$) for each segment.
-*   **Adaptive Scientific Units:** Automatically formats values with 2 decimal places using appropriate SI prefixes (from milligrams and mm³ up to megatons and km³).
-*   **External API Support:** Exposes all raw SI metrics and curve lengths directly via Blender Python API (`obj.biomass_settings`) for external scripts and databases.
+*   **Center of Mass & Inertia Ellipsoid:** Visualize the model's exact 3D Center of Mass with a vertical ground projection line and an equivalent inertia ellipsoid in the viewport.
+*   **Ground Contact & Load Distribution:** Automatically detects surface contact areas, checks posture stability, and calculates weight distribution across limbs, tail, or resting surfaces.
+*   **Rig & Pose Mode Support:** Boundaries, segments, and curves deform dynamically with armature rigs, with automatic Rest Position switching during editing.
+*   **Adaptive Scientific Units & API:** Automatically formats UI values across scales (from mg/mm³ to Mt/km³) while exposing raw SI metrics via `obj.biomass_settings` for external scripts and databases.
 
 ---
 
@@ -25,18 +27,17 @@ Download the latest release `.zip` from [Releases](https://github.com/Quazzy23/b
 1. **Select Mesh:** Select your target 3D model in the 3D Viewport.
 2. **Add & Draw Virtual Curves:**
    * In **Object Mode**, choose a snap mode (**Center**, **Volume**, or **Surface**) and click **Add Curve**.
-   * Right-click (`RMB`) to place points.
-   * Select a point and press **`G`** (followed by **`X`, `Y`, or `Z`** if needed) to move it precisely. Press `Tab` or `ESC` to finish.
+   * Right-click (`RMB`) to add points, or `Shift + RMB` to insert a point between existing nodes.
+   * Left-click to select a point and press **`G`** (followed by **`X`, `Y`, or `Z`**, or hold `MMB`) to move it precisely. Press `Tab` or `ESC` to finish.
 3. **Add Boundaries:**
-   * Switch to **Edit Mode**, select a closed edge loop where you want to partition the model.
-   * Click **Add Boundary** in the BioMass N-Panel.
+   * Click **Add Boundary** (automatically switches to **Edit Mode**), select a closed edge loop, and click **Add Boundary** again.
    * *(Optional)* Click **Symmetrize** to automatically generate the paired boundary.
 4. **Pick Segments:**
-   * Click **Pick Segment** and left-click on mesh sections to assign segments.
+   * Click **Pick Segment** and left-click on mesh sections to assign segments. Click outside the mesh to exit.
 5. **Configure & Calculate:**
-   * Check/uncheck curves to include them in the final summary.
-   * Set custom material densities ($kg/m^3$) in the segments table.
-   * Click **Calculate** to get all volumes, masses, and curve lengths.
+   * Set custom material densities ($kg/m^3$) in the segments table and check/uncheck curves to include in the summary.
+   * Click **Calculate** to compute volumes, masses, curve lengths, Center of Mass, inertia ellipsoid, and ground support loads.
+   * Toggle global visibility of overlays anytime in **Viewport Overlays**.
 
 ---
 

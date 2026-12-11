@@ -41,6 +41,9 @@ def register():
     bpy.types.Object.biomass_settings = bpy.props.PointerProperty(
         type=properties.BiomassObjectSettings
     )
+    bpy.types.WindowManager.biomass_overlays = bpy.props.PointerProperty(
+        type=properties.BiomassOverlaySettings
+    )
 
     draw_overlay.register_draw_handler()
     utils.register_mode_listener()
@@ -55,6 +58,8 @@ def unregister():
 
     if hasattr(bpy.types.Object, "biomass_settings"):
         del bpy.types.Object.biomass_settings
+    if hasattr(bpy.types.WindowManager, "biomass_overlays"):
+        del bpy.types.WindowManager.biomass_overlays
 
     for mod in reversed(MODULES):
         for cls in reversed(mod.CLASSES):

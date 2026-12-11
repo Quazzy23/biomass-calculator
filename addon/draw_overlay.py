@@ -12,10 +12,7 @@ from .utils import ATTR_SEGMENT_ID, get_point_deformed_co, format_mass
 _draw_handler = None
 _draw_pixel_handler = None
 _highlight_cache = {}
-_sole_tris_cache = {}
-
-def set_sole_tris_cache(obj_name, tris):
-    _sole_tris_cache[obj_name] = tris
+_sole_batch_cache = {}
 _ground_z_cache = {}
 _axis_guide = {"active": False, "origin": None, "dir": None, "axis": 'X'}
 _insert_preview = {"active": False, "p0": None, "p1": None}
@@ -122,7 +119,8 @@ def get_highlight_batch(obj, eval_obj, eval_mesh, active_seg, shader, bm_edit=No
                 tuple(bm_edit.verts[n_verts // 2].co),
                 tuple(bm_edit.verts[-1].co)
             )
-        cache_key = (obj.name, active_seg.id, len(bm_edit.faces), v_sample, True)
+        m_key = tuple(val for row in matrix for val in row)
+        cache_key = (obj.name, active_seg.id, len(bm_edit.faces), v_sample, m_key, True)
         if cache_key in _highlight_cache:
             return _highlight_cache[cache_key]
 
@@ -160,7 +158,8 @@ def get_highlight_batch(obj, eval_obj, eval_mesh, active_seg, shader, bm_edit=No
             tuple(eval_mesh.vertices[-1].co)
         )
 
-    cache_key = (obj.name, active_seg.id, len(eval_mesh.polygons), v_sample, False)
+    m_key = tuple(val for row in matrix for val in row)
+    cache_key = (obj.name, active_seg.id, len(eval_mesh.polygons), v_sample, m_key, False)
     if cache_key in _highlight_cache:
         return _highlight_cache[cache_key]
 
@@ -189,6 +188,103 @@ def get_highlight_batch(obj, eval_obj, eval_mesh, active_seg, shader, bm_edit=No
     _highlight_cache[cache_key] = batch
     return batch
 
+def _triangulate_single_winding(pts):
+    n = len(pts)
+    if n < 3:
+        return []
+    if n == 3:
+        return [pts[0], pts[1], pts[2]]
+    if n == 4:
+        return [pts[0], pts[1], pts[2], pts[0], pts[2], pts[3]]
+
+    normal = Vector((0.0, 0.0, 0.0))
+    for i in range(n):
+        c_v = pts[i]
+        n_v = pts[(i + 1) % n]
+        normal.x += (c_v.y - n_v.y) * (c_v.z + n_v.z)
+        normal.y += (c_v.z - n_v.z) * (c_v.x + n_v.x)
+        normal.z += (c_v.x - n_v.x) * (c_v.y + n_v.y)
+
+    if normal.length_squared < 1e-10:
+        return []
+    normal.normalize()
+
+    ref = Vector((0.0, 0.0, 1.0)) if abs(normal.z) < 0.9 else Vector((0.0, 1.0, 0.0))
+    u = normal.cross(ref).normalized()
+    v = normal.cross(u).normalized()
+
+    center = sum(pts, Vector((0.0, 0.0, 0.0))) / n
+    poly2d = [Vector(((pt - center).dot(u), (pt - center).dot(v))) for pt in pts]
+    tri_indices = mathutils.geometry.tessellate_polygon([poly2d])
+    tris = []
+    for i0, i1, i2 in tri_indices:
+        tris.extend([pts[i0], pts[i1], pts[i2]])
+    return tris
+
+def get_sole_batch(obj, eval_obj, eval_mesh, settings, shader, bm_edit=None):
+    global _sole_batch_cache
+    if not settings.support_face_indices:
+        return None
+
+    matrix = eval_obj.matrix_world
+    m_key = tuple(val for row in matrix for val in row)
+    bb = eval_obj.bound_box
+    bbox_diag = Vector(bb[6]) - Vector(bb[0])
+    offset_dist = max(bbox_diag.length * 0.0008, 1e-7)
+
+    if bm_edit is not None:
+        n_verts = len(bm_edit.verts)
+        v_sample = (tuple(bm_edit.verts[0].co), tuple(bm_edit.verts[n_verts // 2].co), tuple(bm_edit.verts[-1].co)) if n_verts > 0 else ()
+        cache_key = (obj.name, settings.support_face_indices, len(bm_edit.faces), v_sample, m_key, True)
+        if cache_key in _sole_batch_cache:
+            return _sole_batch_cache[cache_key]
+
+        try:
+            face_ids = [int(x) for x in settings.support_face_indices.split(",") if x]
+        except ValueError:
+            return None
+
+        sole_tris = []
+        n_faces = len(bm_edit.faces)
+        for f_idx in face_ids:
+            if 0 <= f_idx < n_faces:
+                face = bm_edit.faces[f_idx]
+                normal = (matrix.to_3x3() @ face.normal).normalized()
+                pts = [matrix @ v.co + normal * offset_dist for v in face.verts]
+                sole_tris.extend(_triangulate_single_winding(pts))
+
+        if not sole_tris:
+            return None
+        batch = batch_for_shader(shader, 'TRIS', {"pos": sole_tris})
+        _sole_batch_cache[cache_key] = batch
+        return batch
+
+    n_verts = len(eval_mesh.vertices)
+    v_sample = (tuple(eval_mesh.vertices[0].co), tuple(eval_mesh.vertices[n_verts // 2].co), tuple(eval_mesh.vertices[-1].co)) if n_verts > 0 else ()
+    cache_key = (obj.name, settings.support_face_indices, len(eval_mesh.polygons), v_sample, m_key, False)
+    if cache_key in _sole_batch_cache:
+        return _sole_batch_cache[cache_key]
+
+    try:
+        face_ids = [int(x) for x in settings.support_face_indices.split(",") if x]
+    except ValueError:
+        return None
+
+    sole_tris = []
+    n_polys = len(eval_mesh.polygons)
+    for f_idx in face_ids:
+        if 0 <= f_idx < n_polys:
+            poly = eval_mesh.polygons[f_idx]
+            normal = (matrix.to_3x3() @ poly.normal).normalized()
+            pts = [matrix @ eval_mesh.vertices[v].co + normal * offset_dist for v in poly.vertices]
+            sole_tris.extend(_triangulate_single_winding(pts))
+
+    if not sole_tris:
+        return None
+    batch = batch_for_shader(shader, 'TRIS', {"pos": sole_tris})
+    _sole_batch_cache[cache_key] = batch
+    return batch
+
 def draw_viewport_overlays():
     context = bpy.context
     obj = context.active_object
@@ -196,7 +292,8 @@ def draw_viewport_overlays():
         return
 
     settings = getattr(obj, "biomass_settings", None)
-    if not settings or not settings.show_overlays:
+    overlays = getattr(context.window_manager, "biomass_overlays", None)
+    if not settings or not overlays or not overlays.show_overlays:
         return
 
     try:
@@ -215,7 +312,7 @@ def draw_viewport_overlays():
             bm_edit.faces.ensure_lookup_table()
 
         # Прямая отрисовка границ на основе сохраненных в объекте вершинных циклов
-        if settings.show_membranes and len(settings.boundaries) > 0:
+        if overlays.show_membranes and len(settings.boundaries) > 0:
             mesh = eval_mesh
             
             for b_idx, b_item in enumerate(settings.boundaries):
@@ -265,7 +362,7 @@ def draw_viewport_overlays():
                     batch_lines.draw(shader)
 
         # Подсветка активного сегмента
-        if (settings.show_active_highlight and
+        if (overlays.show_active_highlight and
             len(settings.segments) > 0 and
             0 <= settings.active_segment_index < len(settings.segments)):
 
@@ -282,7 +379,7 @@ def draw_viewport_overlays():
                 batch_high.draw(shader)
 
         # Отрисовка всех кривых сквозь меш (активная — яркая, остальные — тусклые)
-        if settings.show_curves and len(settings.curves) > 0:
+        if overlays.show_curves and len(settings.curves) > 0:
             matrix = obj.matrix_world
             region = context.region
             poly_shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
@@ -325,7 +422,7 @@ def draw_viewport_overlays():
             batch_ins.draw(poly_shader)
 
         # Отрисовка вертикальной линии проекции Центра Масс (Drop Line) на землю
-        if settings.show_center_of_mass and settings.has_center_of_mass:
+        if overlays.show_center_of_mass and settings.has_center_of_mass:
             com = matrix @ Vector(settings.center_of_mass)
             ground_z = get_eval_ground_z(obj, eval_obj, eval_mesh, bm_edit=bm_edit)
             ground_pt = Vector((com.x, com.y, ground_z))
@@ -369,7 +466,7 @@ def draw_viewport_overlays():
             batch_ring.draw(poly_shader)
 
         # Отрисовка 3D-овалов (Эллипсоида Инерции) вокруг Центра Масс
-        if settings.show_inertia and settings.has_inertia and settings.has_center_of_mass:
+        if overlays.show_inertia and settings.has_inertia and settings.has_center_of_mass:
             com = matrix @ Vector(settings.center_of_mass)
             m3 = matrix.to_3x3()
             a1 = m3 @ Vector(settings.inertia_axis_1)
@@ -396,23 +493,23 @@ def draw_viewport_overlays():
                 batch_ell = batch_for_shader(poly_shader, 'LINE_STRIP', {"pos": ell_pts})
                 batch_ell.draw(poly_shader)
 
-        # DEBUG: Отрисовка полигонов, которые скрипт определил как реальную подошву
-        sole_tris = _sole_tris_cache.get(obj.name, [])
-        if settings.show_support and len(sole_tris) > 0:
-            gpu.state.blend_set('ALPHA')
-            gpu.state.depth_test_set('LESS_EQUAL')
-            gpu.state.depth_mask_set(False)
+        # Отрисовка полигонов опоры стоп (хранятся на самом объекте и едут вместе с ним)
+        if overlays.show_support and settings.support_face_indices:
+            batch_sole = get_sole_batch(obj, eval_obj, eval_mesh, settings, shader, bm_edit=bm_edit)
+            if batch_sole:
+                gpu.state.blend_set('ALPHA')
+                gpu.state.depth_test_set('LESS_EQUAL')
+                gpu.state.depth_mask_set(False)
 
-            b_sole = batch_for_shader(shader, 'TRIS', {"pos": sole_tris})
-            shader.bind()
-            shader.uniform_float("color", (1.0, 0.55, 0.0, 0.45))
-            b_sole.draw(shader)
+                shader.bind()
+                shader.uniform_float("color", (1.0, 0.55, 0.0, 0.45))
+                batch_sole.draw(shader)
 
         # Отрисовка многоугольника опоры и пятен контакта (Support Polygon)
-        if settings.show_support and len(settings.support_points) > 0:
+        if overlays.show_support and len(settings.support_points) > 0:
             sup_world = [matrix @ Vector(sp.co) for sp in settings.support_points]
-            col_fill = (0.18, 0.9, 0.55, 0.14) if settings.support_is_stable else (1.0, 0.25, 0.25, 0.18)
-            col_line = (0.2, 0.95, 0.6, 0.75) if settings.support_is_stable else (1.0, 0.3, 0.3, 0.85)
+            col_fill = (0.18, 0.9, 0.55, 0.045) if settings.support_is_stable else (1.0, 0.25, 0.25, 0.06)
+            col_line = (0.2, 0.95, 0.6, 0.35) if settings.support_is_stable else (1.0, 0.3, 0.3, 0.45)
 
             gpu.state.blend_set('ALPHA')
             gpu.state.depth_test_set('LESS_EQUAL')
@@ -421,12 +518,14 @@ def draw_viewport_overlays():
             poly_shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
             region = context.region
 
-            try:
-                hull_indices = [int(x) for x in settings.support_hull_indices.split(",") if x]
-            except ValueError:
-                hull_indices = []
-
-            hull_pts = [sup_world[i] for i in hull_indices if i < len(sup_world)]
+            if len(settings.support_hull_points) > 0:
+                hull_pts = [matrix @ Vector(hp.co) for hp in settings.support_hull_points]
+            else:
+                try:
+                    hull_indices = [int(x) for x in settings.support_hull_indices.split(",") if x]
+                except ValueError:
+                    hull_indices = []
+                hull_pts = [sup_world[i] for i in hull_indices if i < len(sup_world)]
 
             if len(hull_pts) >= 3:
                 fill_tris = []
@@ -443,7 +542,7 @@ def draw_viewport_overlays():
                     border_pts.append(hull_pts[(i + 1) % len(hull_pts)])
                 poly_shader.bind()
                 poly_shader.uniform_float("viewportSize", (region.width, region.height))
-                poly_shader.uniform_float("lineWidth", 1.8)
+                poly_shader.uniform_float("lineWidth", 1.2)
                 poly_shader.uniform_float("color", col_line)
                 batch_border = batch_for_shader(poly_shader, 'LINES', {"pos": border_pts})
                 batch_border.draw(poly_shader)
@@ -525,7 +624,8 @@ def draw_spine_nodes_2d():
         return
 
     settings = getattr(obj, "biomass_settings", None)
-    if not settings or not settings.show_overlays:
+    overlays = getattr(context.window_manager, "biomass_overlays", None)
+    if not settings or not overlays or not overlays.show_overlays:
         return
 
     region = context.region
@@ -536,7 +636,7 @@ def draw_spine_nodes_2d():
     matrix = obj.matrix_world
 
     # Отрисовка 2D-символа Центра Масс (CoM) в спокойном полупрозрачном стиле
-    if settings.show_center_of_mass and settings.has_center_of_mass:
+    if overlays.show_center_of_mass and settings.has_center_of_mass:
         try:
             com_world = matrix @ Vector(settings.center_of_mass)
             pt_2d = view3d_utils.location_3d_to_region_2d(region, rv3d, com_world)
@@ -587,7 +687,7 @@ def draw_spine_nodes_2d():
             gpu.state.blend_set('NONE')
 
             # Подписи нагрузки на каждую точку опоры на экране
-    if settings.show_support and len(settings.support_points) > 0:
+    if overlays.show_support and len(settings.support_points) > 0:
         try:
             font_id = 0
             blf.size(font_id, 13)
@@ -621,7 +721,7 @@ def draw_spine_nodes_2d():
         except Exception as e:
             print(f"[BioMass Support Text Error]: {e}")
 
-    if not settings.show_curves or len(settings.curves) == 0:
+    if not overlays.show_curves or len(settings.curves) == 0:
         return
 
     active_curve = settings.curves[settings.active_curve_index] if (0 <= settings.active_curve_index < len(settings.curves)) else None
@@ -673,6 +773,7 @@ def draw_spine_nodes_2d():
 def register_draw_handler():
     global _draw_handler, _draw_pixel_handler, _highlight_cache
     _highlight_cache.clear()
+    _sole_batch_cache.clear()
     if _draw_handler is None:
         _draw_handler = bpy.types.SpaceView3D.draw_handler_add(
             draw_viewport_overlays, (), 'WINDOW', 'POST_VIEW'
@@ -685,6 +786,7 @@ def register_draw_handler():
 def unregister_draw_handler():
     global _draw_handler, _draw_pixel_handler, _highlight_cache
     _highlight_cache.clear()
+    _sole_batch_cache.clear()
     if _draw_handler is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_draw_handler, 'WINDOW')
         _draw_handler = None

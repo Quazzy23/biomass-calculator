@@ -78,6 +78,46 @@ class BiomassSupportPoint(bpy.types.PropertyGroup):
     load_fraction: bpy.props.FloatProperty(name="Load Fraction", default=0.0)
     load_mass: bpy.props.FloatProperty(name="Load Mass (kg)", default=0.0)
 
+class BiomassSupportHullPoint(bpy.types.PropertyGroup):
+    co: bpy.props.FloatVectorProperty(name="Coordinates", size=3, default=(0.0, 0.0, 0.0))
+
+class BiomassOverlaySettings(bpy.types.PropertyGroup):
+    show_overlays: bpy.props.BoolProperty(
+        name="Show Overlays",
+        default=True,
+        update=tag_all_viewports_redraw
+    )
+    show_curves: bpy.props.BoolProperty(
+        name="Curves",
+        default=True,
+        update=tag_all_viewports_redraw
+    )
+    show_membranes: bpy.props.BoolProperty(
+        name="Boundaries",
+        default=True,
+        update=tag_all_viewports_redraw
+    )
+    show_active_highlight: bpy.props.BoolProperty(
+        name="Segments",
+        default=True,
+        update=tag_all_viewports_redraw
+    )
+    show_center_of_mass: bpy.props.BoolProperty(
+        name="Center of Mass",
+        default=True,
+        update=tag_all_viewports_redraw
+    )
+    show_inertia: bpy.props.BoolProperty(
+        name="Inertia",
+        default=True,
+        update=tag_all_viewports_redraw
+    )
+    show_support: bpy.props.BoolProperty(
+        name="Support Loads",
+        default=True,
+        update=tag_all_viewports_redraw
+    )
+
 class BiomassBoundaryItem(bpy.types.PropertyGroup):
     name: bpy.props.StringProperty(name="Name", default="Boundary")
     edge_indices: bpy.props.StringProperty(name="Edge Indices", default="")
@@ -140,53 +180,19 @@ class BiomassObjectSettings(bpy.types.PropertyGroup):
     average_density: bpy.props.FloatProperty(name="Average Density (kg/m³)", precision=1, default=0.0)
     curve_sync_data: bpy.props.StringProperty(name="Curve Sync Data", default="")
 
-    show_overlays: bpy.props.BoolProperty(
-        name="Show Overlays",
-        default=True,
-        update=tag_all_viewports_redraw
-    )
-    show_curves: bpy.props.BoolProperty(
-        name="Curves",
-        default=True,
-        update=tag_all_viewports_redraw
-    )
-    show_membranes: bpy.props.BoolProperty(
-        name="Boundaries",
-        default=True,
-        update=tag_all_viewports_redraw
-    )
-    show_active_highlight: bpy.props.BoolProperty(
-        name="Segments",
-        default=True,
-        update=tag_all_viewports_redraw
-    )
-    show_center_of_mass: bpy.props.BoolProperty(
-        name="Center of Mass",
-        default=True,
-        update=tag_all_viewports_redraw
-    )
-
     center_of_mass: bpy.props.FloatVectorProperty(name="Center of Mass", size=3, default=(0.0, 0.0, 0.0))
     has_center_of_mass: bpy.props.BoolProperty(default=False)
     com_ground_z: bpy.props.FloatProperty(default=0.0)
-
-    show_inertia: bpy.props.BoolProperty(
-        name="Inertia",
-        default=True,
-        update=tag_all_viewports_redraw
-    )
 
     inertia_axis_1: bpy.props.FloatVectorProperty(name="Inertia Axis 1", size=3, default=(0.0, 0.0, 0.0))
     inertia_axis_2: bpy.props.FloatVectorProperty(name="Inertia Axis 2", size=3, default=(0.0, 0.0, 0.0))
     inertia_axis_3: bpy.props.FloatVectorProperty(name="Inertia Axis 3", size=3, default=(0.0, 0.0, 0.0))
     has_inertia: bpy.props.BoolProperty(default=False)
-    show_support: bpy.props.BoolProperty(
-        name="Support Loads",
-        default=True,
-        update=tag_all_viewports_redraw
-    )
+
     support_points: bpy.props.CollectionProperty(type=BiomassSupportPoint)
     support_hull_indices: bpy.props.StringProperty(default="")
+    support_face_indices: bpy.props.StringProperty(default="")
+    support_hull_points: bpy.props.CollectionProperty(type=BiomassSupportHullPoint)
     support_is_stable: bpy.props.BoolProperty(default=True)
 
     total_volume: bpy.props.FloatProperty(name="Total Volume", precision=6, default=0.0)
@@ -202,5 +208,7 @@ CLASSES = (
     BiomassCurvePoint,
     BiomassCurveItem,
     BiomassSupportPoint,
+    BiomassSupportHullPoint,
+    BiomassOverlaySettings,
     BiomassObjectSettings,
 )

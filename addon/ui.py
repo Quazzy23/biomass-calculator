@@ -243,20 +243,19 @@ class BIOMASS_PT_overlays_panel(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        obj = context.active_object
-        if not obj or obj.type != 'MESH':
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        if not overlays:
             return
-        settings = obj.biomass_settings
 
-        layout.prop(settings, "show_overlays")
-        if settings.show_overlays:
+        layout.prop(overlays, "show_overlays")
+        if overlays.show_overlays:
             grid = layout.grid_flow(row_major=True, columns=2, even_columns=True, even_rows=True)
-            grid.prop(settings, "show_curves")
-            grid.prop(settings, "show_membranes")
-            grid.prop(settings, "show_active_highlight")
-            grid.prop(settings, "show_center_of_mass")
-            grid.prop(settings, "show_inertia")
-            grid.prop(settings, "show_support")
+            grid.prop(overlays, "show_curves")
+            grid.prop(overlays, "show_membranes")
+            grid.prop(overlays, "show_active_highlight")
+            grid.prop(overlays, "show_center_of_mass")
+            grid.prop(overlays, "show_inertia")
+            grid.prop(overlays, "show_support")
 
 CLASSES = (
     BIOMASS_UL_boundary_list,

@@ -4,7 +4,6 @@ import mathutils
 from mathutils import Vector
 from collections import defaultdict, deque
 from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name, recalculate_curves_length, format_mass, format_volume, format_length, enter_temp_rest_pose, _edit_rest_armatures
-from .draw_overlay import set_sole_tris_cache
 
 class BIOMASS_OT_add_boundary(bpy.types.Operator):
     bl_idname = "biomass.add_boundary"
@@ -498,6 +497,8 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
             settings.has_inertia = False
             settings.support_points.clear()
             settings.support_hull_indices = ""
+            settings.support_face_indices = ""
+            settings.support_hull_points.clear()
             settings.support_is_stable = True
             settings.uncut_volume = 0.0
             settings.volume_error_diff = 0.0
@@ -518,7 +519,6 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
         seg_attr = eval_mesh.attributes.get(ATTR_SEGMENT_ID)
 
         # Поиск подошв лап и их центров давления по площади (с визуальным DEBUG)
-        local_sole_tris = []
         z_vals = [v.co.z for v in bm.verts]
         ground_z_pre = min(z_vals, default=0.0)
         max_z_pre = max(z_vals, default=0.0)
@@ -583,7 +583,30 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
                     "min_z": min_cz
                 })
 
-        # 3. Объединяем пальцы и подушечки одной лапы
+        # 3. Объединяем пальцы и подошву одной стопы через связность по сетке ниже щиколотки
+        arch_z = ground_z_pre + max(model_height * 0.05, 1e-5)
+        arch_verts = {v for v in bm.verts if v.co.z <= arch_z}
+        vert_to_arch_id = {}
+        arch_id_counter = 0
+
+        for av in arch_verts:
+            if av in vert_to_arch_id:
+                continue
+            vert_to_arch_id[av] = arch_id_counter
+            q_a = deque([av])
+            while q_a:
+                cv = q_a.popleft()
+                for e in cv.link_edges:
+                    nv = e.other_vert(cv)
+                    if nv in arch_verts and nv not in vert_to_arch_id:
+                        vert_to_arch_id[nv] = arch_id_counter
+                        q_a.append(nv)
+            arch_id_counter += 1
+
+        for fc in foot_clusters:
+            a_ids = [vert_to_arch_id[v] for face in fc["faces"] for v in face.verts if v in vert_to_arch_id]
+            fc["arch_id"] = max(set(a_ids), key=a_ids.count) if a_ids else -1
+
         merged_footprints = []
         used_fc = set()
         for i in range(len(foot_clusters)):
@@ -591,32 +614,20 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
                 continue
             grp = list(foot_clusters[i]["faces"])
             grp_seg = foot_clusters[i]["seg_id"]
+            grp_arch = foot_clusters[i]["arch_id"]
             used_fc.add(i)
-            changed = True
-            while changed:
-                changed = False
-                g_xy = Vector((0.0, 0.0))
-                g_a = 0.0
-                for face in grp:
-                    fa = face.calc_area()
-                    fc = face.calc_center_median()
-                    g_xy.x += fc.x * fa
-                    g_xy.y += fc.y * fa
-                    g_a += fa
-                cur_center = (g_xy / g_a) if g_a > 1e-12 else Vector((0.0, 0.0))
 
-                for j in range(len(foot_clusters)):
-                    if j in used_fc:
-                        continue
-                    oth = foot_clusters[j]
-                    if grp_seg >= 0 and oth["seg_id"] >= 0 and grp_seg != oth["seg_id"]:
-                        continue
-                    if (oth["xy"] - cur_center).length <= merge_dist:
-                        grp.extend(oth["faces"])
-                        if grp_seg < 0:
-                            grp_seg = oth["seg_id"]
-                        used_fc.add(j)
-                        changed = True
+            for j in range(i + 1, len(foot_clusters)):
+                if j in used_fc:
+                    continue
+                oth = foot_clusters[j]
+                if grp_seg >= 0 and oth["seg_id"] >= 0 and grp_seg != oth["seg_id"]:
+                    continue
+                if grp_arch >= 0 and grp_arch == oth["arch_id"]:
+                    grp.extend(oth["faces"])
+                    if grp_seg < 0:
+                        grp_seg = oth["seg_id"]
+                    used_fc.add(j)
 
             fin_xy = Vector((0.0, 0.0))
             fin_a = 0.0
@@ -639,12 +650,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
                     indices = mathutils.geometry.tessellate_polygon([poly2d])
                     tri_coords = [(v_pts[i0], v_pts[i1], v_pts[i2]) for i0, i1, i2 in indices]
 
-                f_norm = face.normal.normalized()
-                offset_dist = max(model_height * 0.0008, 1e-6)
-                n_offset = f_norm * offset_dist
-
                 for p0, p1, p2 in tri_coords:
-                    # Площадь и центр каждого реального треугольника (чистая математика без сдвига)
                     t_area = 0.5 * abs((p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y))
                     if t_area > 1e-12:
                         t_center = (p0 + p1 + p2) * (1.0 / 3.0)
@@ -652,16 +658,16 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
                         fin_xy.y += t_center.y * t_area
                         fin_a += t_area
 
-                    # Для отрисовки добавляем микро-отступ наружу, чтобы убрать конфликт с мешем
-                    local_sole_tris.extend([p0 + n_offset, p1 + n_offset, p2 + n_offset])
-
             final_center_xy = (fin_xy / fin_a) if fin_a > 1e-12 else Vector((0.0, 0.0))
             fin_z = min(min(v.co.z for v in face.verts) for face in grp)
             lbl = seg_name_map.get(grp_seg, f"Foot_{len(merged_footprints) + 1}")
 
+            unique_gv = {v for face in grp for v in face.verts}
             merged_footprints.append({
                 "pos_world": Vector((final_center_xy.x, final_center_xy.y, fin_z)),
                 "label": lbl,
+                "face_indices": [face.index for face in grp],
+                "verts_2d": [(v.co.x, v.co.y) for v in unique_gv],
             })
 
         cut_edges = [e for e in bm.edges if cut_layer and e[cut_layer] == 1]
@@ -818,10 +824,15 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
                 settings.has_inertia = False
             if len(merged_footprints) > 0:
                 pts_2d = [(fp["pos_world"].x, fp["pos_world"].y) for fp in merged_footprints]
-                hull_idx = _convex_hull_2d_indices(pts_2d)
-                stab_tol = max(model_height * 0.04, 1e-5)
-                is_stab = _is_point_in_support((com_world.x, com_world.y), pts_2d, hull_idx, stab_tol)
-                weights = _solve_support_loads((com_world.x, com_world.y), pts_2d, hull_idx, is_stab)
+                center_hull_idx = _convex_hull_2d_indices(pts_2d)
+                center_is_stab = _is_point_in_support((com_world.x, com_world.y), pts_2d, center_hull_idx, 1e-6)
+                weights = _solve_support_loads((com_world.x, com_world.y), pts_2d, center_hull_idx, center_is_stab)
+
+                # Внешняя выпуклая оболочка по крайним точкам всех подошв (от края до края)
+                all_sole_2d = list({(x, y) for fp in merged_footprints for x, y in fp["verts_2d"]})
+                outer_hull_idx = _convex_hull_2d_indices(all_sole_2d)
+                stab_tol = max(model_height * 0.01, 1e-6)
+                is_stab = _is_point_in_support((com_world.x, com_world.y), all_sole_2d, outer_hull_idx, stab_tol)
 
                 settings.support_points.clear()
                 for fp, w in zip(merged_footprints, weights):
@@ -830,17 +841,32 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
                     sp.label = fp["label"]
                     sp.load_fraction = w
                     sp.load_mass = w * total_m
-                settings.support_hull_indices = ",".join(str(idx) for idx in hull_idx)
+
+                settings.support_hull_points.clear()
+                for idx_h in outer_hull_idx:
+                    hx, hy = all_sole_2d[idx_h]
+                    hp = settings.support_hull_points.add()
+                    hp.co = m_inv @ Vector((hx, hy, ground_z_pre))
+
+                all_sole_ids = []
+                for fp in merged_footprints:
+                    all_sole_ids.extend(fp["face_indices"])
+                settings.support_face_indices = ",".join(str(f_id) for f_id in all_sole_ids)
+                settings.support_hull_indices = ",".join(str(idx) for idx in center_hull_idx)
                 settings.support_is_stable = is_stab
             else:
                 settings.support_points.clear()
+                settings.support_hull_points.clear()
                 settings.support_hull_indices = ""
+                settings.support_face_indices = ""
                 settings.support_is_stable = True
         else:
             settings.has_center_of_mass = False
             settings.has_inertia = False
             settings.support_points.clear()
+            settings.support_hull_points.clear()
             settings.support_hull_indices = ""
+            settings.support_face_indices = ""
             settings.support_is_stable = True
 
         settings.total_volume = total_vol
@@ -851,7 +877,6 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
         settings.volume_error_diff = diff
         settings.volume_error_pct = (diff / uncut_vol * 100.0) if uncut_vol > 1e-8 else 0.0
 
-        set_sole_tris_cache(obj.name, local_sole_tris)
         tag_all_viewports_redraw()
         self.report({'INFO'}, f"Calculation finished. Spine: {format_length(settings.spine_length)} | Mass: {format_mass(total_m)} | Error: {format_volume(diff)}")
         return {'FINISHED'}
