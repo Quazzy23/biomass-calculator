@@ -325,13 +325,19 @@ _prev_selected_state = {}
 _syncing_curves = False
 
 def sync_curves_with_apply_transform(obj):
-    """Автоматически переносит точки кривых при Apply All Transforms / Set Origin"""
+    """Автоматически переносит кривые, CoM, инерцию и опоры при Apply All Transforms / Set Origin"""
     global _syncing_curves
     if _syncing_curves or not obj or obj.type != 'MESH' or not hasattr(obj, "biomass_settings"):
         return
 
     settings = obj.biomass_settings
-    if len(settings.curves) == 0:
+    has_any_data = (
+        len(settings.curves) > 0 or
+        settings.has_center_of_mass or
+        settings.has_inertia or
+        len(settings.support_points) > 0
+    )
+    if not has_any_data:
         if settings.curve_sync_data:
             settings.curve_sync_data = ""
         return
@@ -377,7 +383,6 @@ def sync_curves_with_apply_transform(obj):
                 _syncing_curves = False
         return
 
-    # Матрица объекта изменилась: проверяем, было ли это запекание трансформаций (Apply Transforms)
     if prev.get("n") == n and prev.get("idx") == indices:
         pm = prev["m"]
         m_old = Matrix((pm[0:4], pm[4:8], pm[8:12], pm[12:16]))
@@ -400,6 +405,23 @@ def sync_curves_with_apply_transform(obj):
                 for curve in settings.curves:
                     for pt in curve.points:
                         pt.co = t_mat @ Vector(pt.co)
+                        if pt.bind_data:
+                            bind_curve_point(obj, pt)
+
+                if settings.has_center_of_mass:
+                    settings.center_of_mass = t_mat @ Vector(settings.center_of_mass)
+
+                if settings.has_inertia:
+                    t3 = t_mat.to_3x3()
+                    settings.inertia_axis_1 = t3 @ Vector(settings.inertia_axis_1)
+                    settings.inertia_axis_2 = t3 @ Vector(settings.inertia_axis_2)
+                    settings.inertia_axis_3 = t3 @ Vector(settings.inertia_axis_3)
+
+                for sp in settings.support_points:
+                    sp.co = t_mat @ Vector(sp.co)
+                for hp in settings.support_hull_points:
+                    hp.co = t_mat @ Vector(hp.co)
+
                 tag_all_viewports_redraw()
             finally:
                 _syncing_curves = False
@@ -512,7 +534,8 @@ def on_depsgraph_update_deselect(scene, depsgraph):
         if obj.type != 'MESH' or not hasattr(obj, "biomass_settings"):
             continue
 
-        if len(obj.biomass_settings.curves) > 0:
+        bs = obj.biomass_settings
+        if len(bs.curves) > 0 or bs.has_center_of_mass or bs.has_inertia or len(bs.support_points) > 0:
             sync_curves_with_apply_transform(obj)
 
         try:

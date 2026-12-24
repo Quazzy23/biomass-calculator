@@ -107,7 +107,7 @@ def get_highlight_batch(obj, eval_obj, eval_mesh, active_seg, shader, bm_edit=No
     matrix = eval_obj.matrix_world
 
     bb = eval_obj.bound_box
-    bbox_diag = Vector(bb[6]) - Vector(bb[0])
+    bbox_diag = (matrix @ Vector(bb[6])) - (matrix @ Vector(bb[0]))
     offset_dist = max(bbox_diag.length * 0.0008, 1e-7)
 
     if bm_edit is not None:
@@ -229,7 +229,7 @@ def get_sole_batch(obj, eval_obj, eval_mesh, settings, shader, bm_edit=None):
     matrix = eval_obj.matrix_world
     m_key = tuple(val for row in matrix for val in row)
     bb = eval_obj.bound_box
-    bbox_diag = Vector(bb[6]) - Vector(bb[0])
+    bbox_diag = (matrix @ Vector(bb[6])) - (matrix @ Vector(bb[0]))
     offset_dist = max(bbox_diag.length * 0.0008, 1e-7)
 
     if bm_edit is not None:

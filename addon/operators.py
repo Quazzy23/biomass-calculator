@@ -453,6 +453,40 @@ def _solve_support_loads(c_xy, pts_2d, hull_indices, is_stable):
 
     return [1.0 / n] * n
 
+def _ensure_outward_normals_by_volume(bm):
+    """Гарантированно направляет нормали замкнутых оболочек наружу через знак объёма"""
+    visited_f = set()
+    faces_to_flip = []
+    for f in bm.faces:
+        if f in visited_f:
+            continue
+        shell = [f]
+        visited_f.add(f)
+        q = deque([f])
+        while q:
+            cf = q.popleft()
+            for e in cf.edges:
+                for nf in e.link_faces:
+                    if nf not in visited_f:
+                        visited_f.add(nf)
+                        q.append(nf)
+                        shell.append(nf)
+
+        signed_vol = 0.0
+        for sf in shell:
+            v_list = sf.verts
+            if len(v_list) >= 3:
+                v0 = v_list[0].co
+                for k in range(1, len(v_list) - 1):
+                    signed_vol += v0.dot(v_list[k].co.cross(v_list[k + 1].co)) / 6.0
+
+        if signed_vol < 0.0:
+            faces_to_flip.extend(shell)
+
+    if faces_to_flip:
+        bmesh.ops.reverse_faces(bm, faces=faces_to_flip)
+    bm.normal_update()
+
 class BIOMASS_OT_calculate_mass(bpy.types.Operator):
     bl_idname = "biomass.calculate_mass"
     bl_label = "Calculate"
@@ -511,7 +545,7 @@ class BIOMASS_OT_calculate_mass(bpy.types.Operator):
             self.report({'ERROR'}, "Calculation aborted: Model is non-manifold (has holes or errors)!")
             return {'CANCELLED'}
 
-        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        _ensure_outward_normals_by_volume(bm)
         uncut_vol = abs(bm.calc_volume(signed=False))
         settings.uncut_volume = uncut_vol
 
