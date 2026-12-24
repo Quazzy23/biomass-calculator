@@ -3,7 +3,7 @@ import bmesh
 import mathutils
 from mathutils import Vector
 from collections import defaultdict, deque
-from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name, recalculate_curves_length, format_mass, format_volume, format_length, enter_temp_rest_pose, _edit_rest_armatures
+from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, get_free_boundary_name, recalculate_curves_length, format_mass, format_volume, format_length, enter_temp_rest_pose, _edit_rest_armatures, load_segment_presets, save_segment_presets, load_curve_presets, save_curve_presets
 
 class BIOMASS_OT_add_boundary(bpy.types.Operator):
     bl_idname = "biomass.add_boundary"
@@ -992,6 +992,146 @@ class BIOMASS_OT_clear_all_curves(bpy.types.Operator):
         self.report({'INFO'}, "All curves cleared.")
         return {'FINISHED'}
 
+class BIOMASS_OT_select_segment_preset(bpy.types.Operator):
+    bl_idname = "biomass.select_segment_preset"
+    bl_label = "Select Segment Preset"
+    bl_description = "Select a saved segment naming template"
+
+    preset_name: bpy.props.StringProperty(default="")
+
+    def execute(self, context):
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        if overlays:
+            overlays.active_segment_preset = self.preset_name
+        tag_all_viewports_redraw()
+        return {'FINISHED'}
+
+class BIOMASS_OT_save_segment_preset(bpy.types.Operator):
+    bl_idname = "biomass.save_segment_preset"
+    bl_label = "Save Current as Preset"
+    bl_description = "Save current segment names order as a reusable template"
+
+    preset_name: bpy.props.StringProperty(name="Preset Name", default="")
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return obj and obj.type == 'MESH' and len(obj.biomass_settings.segments) > 0
+
+    def invoke(self, context, event):
+        self.preset_name = ""
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        obj = context.active_object
+        name = self.preset_name.strip()
+        if not name:
+            self.report({'WARNING'}, "Preset name cannot be empty!")
+            return {'CANCELLED'}
+
+        names_list = [seg.name for seg in obj.biomass_settings.segments]
+        presets = load_segment_presets()
+        presets[name] = names_list
+        save_segment_presets(presets)
+
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        if overlays:
+            overlays.active_segment_preset = name
+
+        self.report({'INFO'}, f"Saved preset '{name}' ({len(names_list)} segments).")
+        return {'FINISHED'}
+
+class BIOMASS_OT_delete_segment_preset(bpy.types.Operator):
+    bl_idname = "biomass.delete_segment_preset"
+    bl_label = "Delete Active Preset"
+    bl_description = "Delete the currently selected segment template"
+
+    @classmethod
+    def poll(cls, context):
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        return overlays and bool(overlays.active_segment_preset)
+
+    def execute(self, context):
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        name = overlays.active_segment_preset
+        presets = load_segment_presets()
+        if name in presets:
+            del presets[name]
+            save_segment_presets(presets)
+        overlays.active_segment_preset = ""
+        self.report({'INFO'}, f"Deleted preset '{name}'.")
+        return {'FINISHED'}
+
+class BIOMASS_OT_select_curve_preset(bpy.types.Operator):
+    bl_idname = "biomass.select_curve_preset"
+    bl_label = "Select Curve Preset"
+    bl_description = "Select a saved curve naming template"
+
+    preset_name: bpy.props.StringProperty(default="")
+
+    def execute(self, context):
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        if overlays:
+            overlays.active_curve_preset = self.preset_name
+        tag_all_viewports_redraw()
+        return {'FINISHED'}
+
+class BIOMASS_OT_save_curve_preset(bpy.types.Operator):
+    bl_idname = "biomass.save_curve_preset"
+    bl_label = "Save Current as Preset"
+    bl_description = "Save current curve names order as a reusable template"
+
+    preset_name: bpy.props.StringProperty(name="Preset Name", default="")
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return obj and obj.type == 'MESH' and len(obj.biomass_settings.curves) > 0
+
+    def invoke(self, context, event):
+        self.preset_name = ""
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        obj = context.active_object
+        name = self.preset_name.strip()
+        if not name:
+            self.report({'WARNING'}, "Preset name cannot be empty!")
+            return {'CANCELLED'}
+
+        names_list = [c.name for c in obj.biomass_settings.curves]
+        presets = load_curve_presets()
+        presets[name] = names_list
+        save_curve_presets(presets)
+
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        if overlays:
+            overlays.active_curve_preset = name
+
+        self.report({'INFO'}, f"Saved curve preset '{name}' ({len(names_list)} curves).")
+        return {'FINISHED'}
+
+class BIOMASS_OT_delete_curve_preset(bpy.types.Operator):
+    bl_idname = "biomass.delete_curve_preset"
+    bl_label = "Delete Active Preset"
+    bl_description = "Delete the currently selected curve template"
+
+    @classmethod
+    def poll(cls, context):
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        return overlays and bool(overlays.active_curve_preset)
+
+    def execute(self, context):
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        name = overlays.active_curve_preset
+        presets = load_curve_presets()
+        if name in presets:
+            del presets[name]
+            save_curve_presets(presets)
+        overlays.active_curve_preset = ""
+        self.report({'INFO'}, f"Deleted curve preset '{name}'.")
+        return {'FINISHED'}
+
 CLASSES = (
     BIOMASS_OT_add_boundary,
     BIOMASS_OT_symmetrize_boundary,
@@ -1002,4 +1142,10 @@ CLASSES = (
     BIOMASS_OT_clear_all_segments,
     BIOMASS_OT_remove_curve_item,
     BIOMASS_OT_clear_all_curves,
+    BIOMASS_OT_select_segment_preset,
+    BIOMASS_OT_save_segment_preset,
+    BIOMASS_OT_delete_segment_preset,
+    BIOMASS_OT_select_curve_preset,
+    BIOMASS_OT_save_curve_preset,
+    BIOMASS_OT_delete_curve_preset,
 )

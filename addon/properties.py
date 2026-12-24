@@ -81,41 +81,55 @@ class BiomassSupportPoint(bpy.types.PropertyGroup):
 class BiomassSupportHullPoint(bpy.types.PropertyGroup):
     co: bpy.props.FloatVectorProperty(name="Coordinates", size=3, default=(0.0, 0.0, 0.0))
 
+def on_overlay_setting_update(self, context):
+    from .utils import save_overlay_settings, is_loading_overlays
+    if not is_loading_overlays():
+        save_overlay_settings(self)
+    tag_all_viewports_redraw()
+
 class BiomassOverlaySettings(bpy.types.PropertyGroup):
     show_overlays: bpy.props.BoolProperty(
         name="Show Overlays",
         default=True,
-        update=tag_all_viewports_redraw
+        update=on_overlay_setting_update
     )
     show_curves: bpy.props.BoolProperty(
         name="Curves",
         default=True,
-        update=tag_all_viewports_redraw
+        update=on_overlay_setting_update
     )
     show_membranes: bpy.props.BoolProperty(
         name="Boundaries",
         default=True,
-        update=tag_all_viewports_redraw
+        update=on_overlay_setting_update
     )
     show_active_highlight: bpy.props.BoolProperty(
         name="Segments",
         default=True,
-        update=tag_all_viewports_redraw
+        update=on_overlay_setting_update
     )
     show_center_of_mass: bpy.props.BoolProperty(
         name="Center of Mass",
         default=True,
-        update=tag_all_viewports_redraw
+        update=on_overlay_setting_update
     )
     show_inertia: bpy.props.BoolProperty(
         name="Inertia",
         default=True,
-        update=tag_all_viewports_redraw
+        update=on_overlay_setting_update
     )
     show_support: bpy.props.BoolProperty(
         name="Support Loads",
         default=True,
-        update=tag_all_viewports_redraw
+        update=on_overlay_setting_update
+    )
+    active_segment_preset: bpy.props.StringProperty(
+        name="Active Segment Preset",
+        default=""
+    )
+    active_curve_preset: bpy.props.StringProperty(
+        name="Active Curve Preset",
+        default=""
     )
 
 class BiomassBoundaryItem(bpy.types.PropertyGroup):

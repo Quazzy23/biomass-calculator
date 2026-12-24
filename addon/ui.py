@@ -1,5 +1,5 @@
 import bpy
-from .utils import format_mass, format_volume, format_length
+from .utils import format_mass, format_volume, format_length, load_segment_presets, load_curve_presets
 from .modal_picker import BIOMASS_OT_draw_curve
 
 class BIOMASS_UL_boundary_list(bpy.types.UIList):
@@ -101,6 +101,70 @@ class BIOMASS_PT_boundaries_panel(bpy.types.Panel):
             row.operator("biomass.remove_boundary_item", text="Delete", icon='REMOVE')
             row.operator("biomass.clear_all_boundaries", text="Delete All", icon='TRASH')
 
+class BIOMASS_MT_segment_presets_menu(bpy.types.Menu):
+    bl_label = "Segment Presets"
+    bl_idname = "BIOMASS_MT_segment_presets_menu"
+
+    def draw(self, context):
+        layout = self.layout
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        active_p = overlays.active_segment_preset if overlays else ""
+
+        op_none = layout.operator(
+            "biomass.select_segment_preset",
+            text="None (Default)",
+            icon='CHECKBOX_HLT' if active_p == "" else 'CHECKBOX_DEHLT'
+        )
+        op_none.preset_name = ""
+
+        presets = load_segment_presets()
+        if presets:
+            layout.separator()
+            for p_name in presets.keys():
+                op = layout.operator(
+                    "biomass.select_segment_preset",
+                    text=p_name,
+                    icon='CHECKBOX_HLT' if active_p == p_name else 'CHECKBOX_DEHLT'
+                )
+                op.preset_name = p_name
+
+        layout.separator()
+        layout.operator("biomass.save_segment_preset", text="Save Current as Preset...", icon='ADD')
+        if active_p:
+            layout.operator("biomass.delete_segment_preset", text=f"Delete '{active_p}'", icon='TRASH')
+
+class BIOMASS_MT_curve_presets_menu(bpy.types.Menu):
+    bl_label = "Curve Presets"
+    bl_idname = "BIOMASS_MT_curve_presets_menu"
+
+    def draw(self, context):
+        layout = self.layout
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        active_cp = overlays.active_curve_preset if overlays else ""
+
+        op_none = layout.operator(
+            "biomass.select_curve_preset",
+            text="None (Default)",
+            icon='CHECKBOX_HLT' if active_cp == "" else 'CHECKBOX_DEHLT'
+        )
+        op_none.preset_name = ""
+
+        presets = load_curve_presets()
+        if presets:
+            layout.separator()
+            for p_name in presets.keys():
+                op = layout.operator(
+                    "biomass.select_curve_preset",
+                    text=p_name,
+                    icon='CHECKBOX_HLT' if active_cp == p_name else 'CHECKBOX_DEHLT'
+                )
+                op.preset_name = p_name
+
+        layout.separator()
+        layout.operator("biomass.save_curve_preset", text="Save Current as Preset...", icon='ADD')
+        if active_cp:
+            layout.operator("biomass.delete_curve_preset", text=f"Delete '{active_cp}'", icon='TRASH')
+
 # 2. Вкладка: Сегменты
 class BIOMASS_PT_segments_panel(bpy.types.Panel):
     bl_label = "Segments"
@@ -117,7 +181,13 @@ class BIOMASS_PT_segments_panel(bpy.types.Panel):
             return
         settings = obj.biomass_settings
 
-        layout.operator("biomass.pick_segment", text="Pick Segment", icon='EYEDROPPER')
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        active_p = overlays.active_segment_preset if overlays else ""
+        pick_text = f"Pick Segment ({active_p})" if active_p else "Pick Segment"
+
+        row = layout.row(align=True)
+        row.operator("biomass.pick_segment", text=pick_text, icon='EYEDROPPER')
+        row.menu("BIOMASS_MT_segment_presets_menu", text="", icon='PRESET')
 
         if len(settings.segments) > 0:
             layout.separator(factor=0.5)
@@ -157,8 +227,14 @@ class BIOMASS_PT_curves_panel(bpy.types.Panel):
             return
         settings = obj.biomass_settings
 
-        op = layout.operator("biomass.draw_curve", text="Add Curve", icon='ADD')
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        active_cp = overlays.active_curve_preset if overlays else ""
+        add_text = f"Add Curve ({active_cp})" if active_cp else "Add Curve"
+
+        row_add = layout.row(align=True)
+        op = row_add.operator("biomass.draw_curve", text=add_text, icon='ADD')
         op.mode = 'ADD'
+        row_add.menu("BIOMASS_MT_curve_presets_menu", text="", icon='PRESET')
         row = layout.row(align=True)
         row.prop(settings, "snap_center", toggle=True)
         row.prop(settings, "snap_volume", toggle=True)
@@ -261,6 +337,8 @@ CLASSES = (
     BIOMASS_UL_boundary_list,
     BIOMASS_UL_segment_list,
     BIOMASS_UL_curve_list,
+    BIOMASS_MT_segment_presets_menu,
+    BIOMASS_MT_curve_presets_menu,
     BIOMASS_PT_curves_panel,
     BIOMASS_PT_boundaries_panel,
     BIOMASS_PT_segments_panel,

@@ -3,7 +3,7 @@ import bmesh
 from bpy_extras import view3d_utils
 from mathutils import Vector, geometry
 from collections import deque
-from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, sync_curves_with_apply_transform, bind_curve_point, enter_temp_rest_pose, restore_temp_rest_pose, _edit_rest_armatures
+from .utils import ATTR_CUT_EDGE, ATTR_SEGMENT_ID, ensure_mesh_attributes, tag_all_viewports_redraw, sync_curves_with_apply_transform, bind_curve_point, enter_temp_rest_pose, restore_temp_rest_pose, _edit_rest_armatures, load_segment_presets, load_curve_presets
 from .draw_overlay import _axis_guide, _insert_preview
 
 class BIOMASS_OT_pick_segment(bpy.types.Operator):
@@ -28,6 +28,24 @@ class BIOMASS_OT_pick_segment(bpy.types.Operator):
             if area.type == 'VIEW_3D':
                 try:
                     area.header_text_set(None)
+                except Exception:
+                    pass
+
+    def update_pick_header(self, context, obj):
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        preset_name = overlays.active_segment_preset if overlays else ""
+        names_list = load_segment_presets().get(preset_name, []) if preset_name else []
+        idx = len(obj.biomass_settings.segments)
+
+        if preset_name and idx < len(names_list):
+            msg = f"BioMass Pick [{idx + 1}/{len(names_list)}]: Click '{names_list[idx]}' | Click outside or ESC to exit"
+        else:
+            msg = "BioMass Pick: Left-Click to select segments | Click outside, RMB or ESC to exit"
+
+        for area in context.screen.areas:
+            if area.type == 'VIEW_3D':
+                try:
+                    area.header_text_set(msg)
                 except Exception:
                     pass
 
@@ -138,7 +156,7 @@ class BIOMASS_OT_pick_segment(bpy.types.Operator):
         ensure_mesh_attributes(obj.data)
 
         context.window.cursor_modal_set('EYEDROPPER')
-        context.area.header_text_set("BioMass Pick: Left-Click to select segments | ESC or Right-Click to exit")
+        self.update_pick_header(context, obj)
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -195,12 +213,21 @@ class BIOMASS_OT_pick_segment(bpy.types.Operator):
         bm.free()
         obj.data.update()
 
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        preset_name = overlays.active_segment_preset if overlays else ""
+        names_list = load_segment_presets().get(preset_name, []) if preset_name else []
+        next_idx = len(settings.segments)
+
         new_item = settings.segments.add()
-        new_item.name = f"Segment {len(settings.segments)}"
+        if preset_name and next_idx < len(names_list):
+            new_item.name = names_list[next_idx]
+        else:
+            new_item.name = f"Segment {len(settings.segments)}"
         new_item.id = new_id
         new_item.face_count = len(island_face_indices)
         settings.active_segment_index = len(settings.segments) - 1
 
+        self.update_pick_header(context, obj)
         self.report({'INFO'}, f"Created {new_item.name} ({len(island_face_indices)} faces)")
 
 class BIOMASS_OT_draw_curve(bpy.types.Operator):
@@ -250,6 +277,15 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
             return 'SURFACE'
         return 'FREE'
 
+    def get_next_curve_name(self, context, settings):
+        overlays = getattr(context.window_manager, "biomass_overlays", None)
+        preset_name = overlays.active_curve_preset if overlays else ""
+        names_list = load_curve_presets().get(preset_name, []) if preset_name else []
+        idx = len(settings.curves)
+        if preset_name and idx < len(names_list):
+            return names_list[idx]
+        return f"Curve {idx + 1}"
+
     def set_snap_mode(self, settings, mode_name):
         settings.snap_center = False
         settings.snap_volume = False
@@ -283,7 +319,9 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
             msg = f"Move Point {axis_info}: X/Y/Z axis | LMB/Enter confirm | RMB/ESC cancel"
         else:
             mode_label = self.get_snap_mode(settings).capitalize()
-            msg = f"Draw Curve [{mode_label}]: RMB add | Shift+RMB insert | LMB select | G move | X del | Ctrl+Z undo | S snap | Tab/ESC"
+            c_idx = settings.active_curve_index
+            c_name = settings.curves[c_idx].name if (0 <= c_idx < len(settings.curves)) else "Curve"
+            msg = f"Draw '{c_name}' [{mode_label}]: RMB add | Shift+RMB insert | LMB select | G move | X del | Ctrl+Z undo | S snap | Tab/ESC"
 
         for area in context.screen.areas:
             if area.type == 'VIEW_3D':
@@ -878,9 +916,11 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
         if BIOMASS_OT_draw_curve._is_running:
             if self.mode == 'ADD' and obj and obj.type == 'MESH':
                 settings = obj.biomass_settings
+                next_name = self.get_next_curve_name(context, settings)
                 new_item = settings.curves.add()
-                new_item.name = f"Curve {len(settings.curves)}"
+                new_item.name = next_name
                 settings.active_curve_index = len(settings.curves) - 1
+                self.update_header(context, settings)
                 tag_all_viewports_redraw()
                 return {'CANCELLED'}
             elif self.mode == 'EDIT':
@@ -917,8 +957,9 @@ class BIOMASS_OT_draw_curve(bpy.types.Operator):
 
         settings = obj.biomass_settings
         if self.mode == 'ADD' or len(settings.curves) == 0:
+            next_name = self.get_next_curve_name(context, settings)
             new_item = settings.curves.add()
-            new_item.name = f"Curve {len(settings.curves)}"
+            new_item.name = next_name
             settings.active_curve_index = len(settings.curves) - 1
 
         if settings.active_curve_index >= len(settings.curves):

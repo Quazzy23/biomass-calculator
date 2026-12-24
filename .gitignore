@@ -3,6 +3,7 @@
 
 # Local development tools
 dev_tools/
+AGENTS.md
 
 # Python bytecode & cache
 __pycache__/

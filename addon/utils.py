@@ -1,5 +1,6 @@
 import bpy
 import bmesh
+import os
 import json
 from collections import defaultdict
 from mathutils import Vector, Matrix
@@ -525,3 +526,138 @@ def on_depsgraph_update_deselect(scene, depsgraph):
             settings = obj.biomass_settings
             if settings.active_segment_index != -1:
                 settings.active_segment_index = -1
+
+_presets_cache = None
+
+def get_presets_filepath():
+    config_dir = bpy.utils.user_resource('CONFIG', path="biomass_calculator", create=True)
+    return os.path.join(config_dir, "segment_presets.json")
+
+def load_segment_presets():
+    global _presets_cache
+    if _presets_cache is not None:
+        return _presets_cache
+
+    path = get_presets_filepath()
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                _presets_cache = {str(k): [str(x) for x in v] for k, v in data.items() if isinstance(v, list)}
+                return _presets_cache
+        except Exception as e:
+            print(f"[BioMass Presets Load Error]: {e}")
+
+    _presets_cache = {}
+    return _presets_cache
+
+def save_segment_presets(presets_dict):
+    global _presets_cache
+    _presets_cache = presets_dict
+    path = get_presets_filepath()
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(presets_dict, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        print(f"[BioMass Presets Save Error]: {e}")
+
+_loading_overlays = False
+
+def is_loading_overlays():
+    return _loading_overlays
+
+def get_overlay_settings_filepath():
+    config_dir = bpy.utils.user_resource('CONFIG', path="biomass_calculator", create=True)
+    return os.path.join(config_dir, "overlay_settings.json")
+
+def save_overlay_settings(overlays):
+    if not overlays:
+        return
+    data = {
+        "show_overlays": bool(overlays.show_overlays),
+        "show_curves": bool(overlays.show_curves),
+        "show_membranes": bool(overlays.show_membranes),
+        "show_active_highlight": bool(overlays.show_active_highlight),
+        "show_center_of_mass": bool(overlays.show_center_of_mass),
+        "show_inertia": bool(overlays.show_inertia),
+        "show_support": bool(overlays.show_support),
+    }
+    try:
+        with open(get_overlay_settings_filepath(), "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except Exception as e:
+        print(f"[BioMass Overlays Save Error]: {e}")
+
+def apply_saved_overlay_settings():
+    global _loading_overlays
+    path = get_overlay_settings_filepath()
+    if not os.path.exists(path):
+        return None
+
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return None
+
+    if not isinstance(data, dict):
+        return None
+
+    _loading_overlays = True
+    try:
+        for wm in bpy.data.window_managers:
+            overlays = getattr(wm, "biomass_overlays", None)
+            if not overlays:
+                continue
+            for key in (
+                "show_overlays", "show_curves", "show_membranes",
+                "show_active_highlight", "show_center_of_mass",
+                "show_inertia", "show_support"
+            ):
+                if key in data and hasattr(overlays, key):
+                    setattr(overlays, key, bool(data[key]))
+    finally:
+        _loading_overlays = False
+
+    tag_all_viewports_redraw()
+    return None
+
+@bpy.app.handlers.persistent
+def on_load_post_sync(dummy):
+    apply_saved_overlay_settings()
+
+_curve_presets_cache = None
+
+def get_curve_presets_filepath():
+    config_dir = bpy.utils.user_resource('CONFIG', path="biomass_calculator", create=True)
+    return os.path.join(config_dir, "curve_presets.json")
+
+def load_curve_presets():
+    global _curve_presets_cache
+    if _curve_presets_cache is not None:
+        return _curve_presets_cache
+
+    path = get_curve_presets_filepath()
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                _curve_presets_cache = {str(k): [str(x) for x in v] for k, v in data.items() if isinstance(v, list)}
+                return _curve_presets_cache
+        except Exception as e:
+            print(f"[BioMass Curve Presets Load Error]: {e}")
+
+    _curve_presets_cache = {}
+    return _curve_presets_cache
+
+def save_curve_presets(presets_dict):
+    global _curve_presets_cache
+    _curve_presets_cache = presets_dict
+    path = get_curve_presets_filepath()
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(presets_dict, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        print(f"[BioMass Curve Presets Save Error]: {e}")
